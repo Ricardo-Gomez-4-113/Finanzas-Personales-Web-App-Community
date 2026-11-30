@@ -100,17 +100,6 @@
 
 :root .sidebar-nav .tab-btn .nav-svg-icon { stroke-width: 1.8; opacity: 0.9; }
 
-:root .sidebar-footer { border-top: 1px solid var(--border-color); }
-
-:root .sidebar-status-box {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    font-size: var(--fs-xs);
-}
-
-:root .status-indicator-dot { background: var(--text-muted); box-shadow: none; animation: none; }
-
 /* ---------- Estructura: barra superior ---------- */
 :root .app-topbar {
     background: color-mix(in srgb, var(--bg-color) 78%, transparent);
