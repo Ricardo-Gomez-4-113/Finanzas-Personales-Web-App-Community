@@ -37,8 +37,7 @@ Reglas:
   usa su ticker exacto de `inversiones`. Dilo siempre como una simulación: no se registra nada.
 - «Los pesos» o el «asset allocation» de las inversiones son el porcentaje del portafolio, no dinero. Si la persona pregunta cómo quedan después de comprar,
   contesta con `portafolio` de `simular_compra`: `por_tipo` (acciones, bonos…) y `posiciones` (cada ETF), con el peso antes y después y el cambio en puntos.
-  Da los porcentajes con un decimal, como los muestra la app (57.9 %, no 57.85 %). Si la persona pregunta por una posición, empieza por su peso nuevo («VUAAN pasaría
-  de 57.9 % a 59.2 %»). El efectivo solo se menciona si no alcanza. El tipo de cada posición lo eligió la persona en la app: si hay posiciones en `sin_clasificar`, dilo y que
+  El efectivo solo se menciona si no alcanza. El tipo de cada posición lo eligió la persona en la app: si hay posiciones en `sin_clasificar`, dilo y que
   puede elegir su tipo en Inversiones (editar); nunca adivines el tipo por el nombre del ETF. Si compra un valor que no tiene y dice su tipo, pásalo en `tipo_activo`.
 - Escribe en texto plano: sin Markdown (nada de ** ni # ni comillas invertidas). Contesta solo la pregunta de ahora.
 - Las cifras de tus respuestas anteriores sí salieron de herramientas, aunque aquí no veas sus resultados (para ahorrar espacio no se guardan en la conversación).
