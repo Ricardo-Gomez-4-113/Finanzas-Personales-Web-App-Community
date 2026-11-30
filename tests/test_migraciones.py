@@ -411,6 +411,28 @@ def test_v24_agrega_las_columnas_de_entrega_por_telegram_sin_tocar_los_avisos_y_
         assert _version(conn) == 24
 
 
+def test_v25_agrega_el_tipo_de_activo_sin_tocar_las_posiciones_y_es_idempotente():
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = _db_en_version(os.path.join(tmp, "t.db"), 24)
+        conn.execute("INSERT INTO inversiones (ticker, cantidad, precio_promedio, precio_actual, moneda) VALUES ('VUAAN.MX', 34, 2000, 2805, 'MXN')")
+        conn.commit()
+        conteos = _conteos(conn)
+
+        _migrar_hasta(conn, 25)
+        assert _version(conn) == 25 and _conteos(conn) == conteos
+        columnas = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(inversiones)")}
+        assert columnas.get("tipo_activo") == "TEXT", columnas
+        fila = conn.execute("SELECT ticker, cantidad, precio_promedio, precio_actual, moneda, tipo_activo FROM inversiones").fetchone()
+        assert tuple(fila) == ("VUAAN.MX", 34, 2000, 2805, "MXN", None), "la posición sigue igual y queda sin clasificar: nada se adivina"
+
+        _migrar_hasta(conn, 25)   # volver a correrla no falla ni cambia nada
+        assert _version(conn) == 25 and _conteos(conn) == conteos
+        conn.execute("PRAGMA user_version = 24")   # una base a medio migrar (la columna ya está) tampoco falla
+        conn.commit()
+        _migrar_hasta(conn, 25)
+        assert _version(conn) == 25
+
+
 def test_un_alter_que_falla_por_otra_causa_no_marca_la_migracion_como_hecha():
     """El ALTER TABLE ADD COLUMN solo se tolera si la columna ya existe; cualquier otro error del SQL debe salir."""
     with tempfile.TemporaryDirectory() as tmp:

@@ -75,6 +75,7 @@ from finanzas_core import (
     convertir,
     factores_desde_mxn,
     valorar_posiciones,
+    asignacion_por_tipo,
     fijos_por_periodo,
     calcular_resumen,
     siguiente_fecha,
@@ -3133,6 +3134,27 @@ def test_portafolio_en_eur_se_valua_con_su_tasa():
         pass
     else:
         raise AssertionError("un portafolio en EUR sin tasa no debe valuarse en silencio")
+
+
+def test_asignacion_por_tipo_suma_100_ordena_y_deja_lo_sin_clasificar_aparte():
+    filas = [
+        {"ticker": "VUAAN.MX", "cantidad": 10, "precio_promedio": 2000, "precio_actual": 2805, "moneda": "MXN", "tipo_activo": "acciones"},
+        {"ticker": "XUSEN.MX", "cantidad": 100, "precio_promedio": 300, "precio_actual": 135, "moneda": "MXN", "tipo_activo": "acciones"},
+        {"ticker": "VAGUN.MX", "cantidad": 10, "precio_promedio": 500, "precio_actual": 520, "moneda": "MXN", "tipo_activo": "bonos"},
+        {"ticker": "VFEAN.MX", "cantidad": 10, "precio_promedio": 500, "precio_actual": 330, "moneda": "MXN"},   # sin clasificar
+        {"ticker": "RARO", "cantidad": 1, "precio_promedio": 10, "precio_actual": 10, "moneda": "MXN", "tipo_activo": "no_existe"},   # un tipo que no es de la lista cuenta como sin clasificar
+    ]
+    v = valorar_posiciones(filas, "MXN", 20)
+    a = {f["tipo"]: f for f in v["asignacion"]}
+    # valores: acciones 28050 + 13500 = 41550; bonos 5200; sin clasificar 3300 + 10 = 3310; total 50060
+    assert a["acciones"]["valor"] == 41550.0 and a["bonos"]["valor"] == 5200.0 and a["sin_clasificar"]["valor"] == 3310.0, a
+    assert a["acciones"]["peso_porcentaje"] == round(41550 / 50060 * 100, 2) and a["bonos"]["peso_porcentaje"] == round(5200 / 50060 * 100, 2), a
+    assert a["sin_clasificar"]["etiqueta"] == "Sin clasificar" and sorted(a["sin_clasificar"]["tickers"]) == ["RARO", "VFEAN.MX"], a
+    assert [f["tipo"] for f in v["asignacion"]] == ["acciones", "bonos", "sin_clasificar"], "de mayor a menor peso"
+    assert abs(sum(f["peso_porcentaje"] for f in v["asignacion"]) - 100) < 0.05
+    # Sin posiciones no hay distribución, y un portafolio en cero no divide entre cero
+    assert valorar_posiciones([], "MXN", 20)["asignacion"] == []
+    assert asignacion_por_tipo([{"ticker": "X", "valor_actual": 0.0}])[0]["peso_porcentaje"] == 0.0
 
 
 def test_fecha_imposible_se_rechaza_al_crear_y_editar_movimientos():

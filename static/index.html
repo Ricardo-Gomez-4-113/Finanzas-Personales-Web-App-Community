@@ -23,12 +23,12 @@
     <!-- Tipografías alojadas en este servidor (static/fonts): Hanken Grotesk (interfaz) + Fraunces (cifras), sin peticiones a terceros -->
     <link rel="preload" href="/static/fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="/static/css/fuentes.css?v=a1a62e1f6d">
-    <link rel="stylesheet" href="/static/css/tokens.css?v=a1a62e1f6d">
-    <link rel="stylesheet" href="/static/css/layout.css?v=a1a62e1f6d">
-    <link rel="stylesheet" href="/static/css/componentes.css?v=a1a62e1f6d">
-    <link rel="stylesheet" href="/static/css/vistas.css?v=a1a62e1f6d">
-    <link rel="stylesheet" href="/static/css/tema.css?v=a1a62e1f6d">
+    <link rel="stylesheet" href="/static/css/fuentes.css?v=9111713b20">
+    <link rel="stylesheet" href="/static/css/tokens.css?v=9111713b20">
+    <link rel="stylesheet" href="/static/css/layout.css?v=9111713b20">
+    <link rel="stylesheet" href="/static/css/componentes.css?v=9111713b20">
+    <link rel="stylesheet" href="/static/css/vistas.css?v=9111713b20">
+    <link rel="stylesheet" href="/static/css/tema.css?v=9111713b20">
     <script src="/static/vendor/chart-4.4.1.umd.js"></script>
 
 </head>
@@ -904,6 +904,20 @@
                             </div>
                             <p class="modal-nota">Cada compra se convierte a la moneda base de la barra superior con el tipo de cambio actual.</p>
 
+                            <div class="form-group">
+                                <label for="inv-tipo">Tipo de activo (opcional)</label>
+                                <select id="inv-tipo">
+                                    <option value="">Sin clasificar</option>
+                                    <option value="acciones">Acciones</option>
+                                    <option value="bonos">Bonos</option>
+                                    <option value="inmobiliario">Inmobiliario</option>
+                                    <option value="materias_primas">Materias primas</option>
+                                    <option value="cripto">Cripto</option>
+                                    <option value="otro">Otro</option>
+                                </select>
+                                <small class="hint-text">Sirve para ver cuánto de tu portafolio es de cada tipo. Tú lo eliges: la app no lo adivina por el nombre.</small>
+                            </div>
+
                             <h4 class="form-seccion">Posición</h4>
                             <div class="form-row-2col">
                                 <div class="form-group">
@@ -950,6 +964,7 @@
                                     <p class="s-margin-5px-0-0-0 s-font-size-0-82rem">Registra tu primer activo con el botón «Registrar posición» para ver la gráfica de distribución.</p>
                                 </div>
                             </div>
+                            <div id="asignacion-tipos" class="asignacion-tipos dato-sensible hidden" aria-label="Distribución por tipo de activo"></div>
                         </div>
                     </div>
 
@@ -1283,6 +1298,19 @@
                         <option value="EUR">EUR (euros)</option>
                     </select>
                     <small class="hint-text">Si el mercado cotiza este activo en otra moneda, corrígela aquí. Cambiarla no convierte tu precio promedio: escríbelo en la moneda elegida.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="modal-edit-tipo">Tipo de activo</label>
+                    <select id="modal-edit-tipo">
+                        <option value="">Sin clasificar</option>
+                        <option value="acciones">Acciones</option>
+                        <option value="bonos">Bonos</option>
+                        <option value="inmobiliario">Inmobiliario</option>
+                        <option value="materias_primas">Materias primas</option>
+                        <option value="cripto">Cripto</option>
+                        <option value="otro">Otro</option>
+                    </select>
                 </div>
 
                 <div class="form-group">
@@ -2155,7 +2183,7 @@
     </div>
 
     <!-- Script de lógica de la aplicación -->
-    <script type="module" src="/static/js/main.js?v=a1a62e1f6d"></script>
+    <script type="module" src="/static/js/main.js?v=9111713b20"></script>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 </body>
 </html>

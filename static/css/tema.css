@@ -2242,3 +2242,14 @@
     :root .acciones-apartado input { flex: 1 1 100%; }
     :root .acciones-apartado button { flex: 1 1 0; }
 }
+
+/* Inversiones: distribución por tipo de activo, debajo de la dona */
+:root .asignacion-tipos { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-color); }
+:root .asignacion-titulo { margin: 0 0 10px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-color); }
+:root .asignacion-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+:root .asignacion-cabecera { display: flex; justify-content: space-between; gap: 12px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+:root .asignacion-pista { height: 6px; margin-top: 4px; border-radius: 3px; background: var(--surface-level2); overflow: hidden; }
+:root .asignacion-barra { display: block; height: 100%; border-radius: 3px; background: var(--primary-color); }
+:root .asignacion-sin .asignacion-barra { background: var(--text-muted); }
+:root .asignacion-sin .asignacion-cabecera { color: var(--text-muted); }
+:root .asignacion-nota { margin: 10px 0 0; font-size: var(--fs-xs); color: var(--text-muted); }

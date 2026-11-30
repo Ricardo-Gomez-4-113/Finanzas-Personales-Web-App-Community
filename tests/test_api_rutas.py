@@ -223,6 +223,35 @@ def test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion(client):
         assert client.get("/api/resumen?moneda_base=MXN", headers=h).status_code == 200
 
 
+def test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion(client):
+    _crear_usuario("ruta_tipo_activo")
+    h = _login(client, "ruta_tipo_activo")
+    mercado = {"obtener_tasas_cambio": lambda: {"MXN": 20.0, "EUR": 0.9}, "consultar_precio_y_moneda_mercado": lambda t: (100.0, "MXN")}
+    lista = lambda: client.get("/api/inversiones?moneda_base=MXN", headers=h).json()
+    with _parchar(rinversiones, **mercado):
+        a = client.post("/api/inversiones", json={"ticker": "AAA", "cantidad": 10, "precio_promedio": 90, "moneda": "MXN", "tipo_activo": "acciones"}, headers=h)
+        b = client.post("/api/inversiones", json={"ticker": "BBB", "cantidad": 10, "precio_promedio": 90, "moneda": "MXN"}, headers=h)
+        assert a.status_code == 201 and b.status_code == 201, (a.text, b.text)
+        # Un tipo que no está en la lista se rechaza al crear y al editar
+        assert client.post("/api/inversiones", json={"ticker": "CCC", "cantidad": 1, "precio_promedio": 1, "moneda": "MXN", "tipo_activo": "bitcoins"}, headers=h).status_code == 422
+        assert client.put(f"/api/inversiones/{b.json()['id']}", json={"tipo_activo": "casas"}, headers=h).status_code == 422
+        pos = {p["ticker"]: p for p in lista()["posiciones"]}
+        assert pos["AAA"]["tipo_activo"] == "acciones" and pos["BBB"]["tipo_activo"] is None, pos
+        asig = {f["tipo"]: f for f in lista()["asignacion"]}
+        assert asig["acciones"]["peso_porcentaje"] == 50.0 and asig["sin_clasificar"]["peso_porcentaje"] == 50.0 and asig["sin_clasificar"]["tickers"] == ["BBB"], asig
+        # Clasificar una posición existente; editar otra cosa sin mandar el tipo no lo borra; null explícito lo quita
+        assert client.put(f"/api/inversiones/{b.json()['id']}", json={"tipo_activo": "bonos"}, headers=h).status_code == 200
+        assert client.put(f"/api/inversiones/{b.json()['id']}", json={"cantidad": 10}, headers=h).status_code == 200
+        assert {p["ticker"]: p["tipo_activo"] for p in lista()["posiciones"]}["BBB"] == "bonos"
+        assert {f["tipo"] for f in lista()["asignacion"]} == {"acciones", "bonos"}
+        assert client.put(f"/api/inversiones/{b.json()['id']}", json={"tipo_activo": None}, headers=h).status_code == 200
+        assert {p["ticker"]: p["tipo_activo"] for p in lista()["posiciones"]}["BBB"] is None
+        # Cada cuenta ve solo lo suyo
+        _crear_usuario("ruta_tipo_activo_b")
+        otro = _login(client, "ruta_tipo_activo_b")
+        assert client.get("/api/inversiones?moneda_base=MXN", headers=otro).json()["asignacion"] == []
+
+
 def test_inversion_sin_moneda_toma_la_que_cotiza_el_mercado(client):
     _crear_usuario("ruta_moneda_def")
     h = _login(client, "ruta_moneda_def")
@@ -939,6 +968,7 @@ if __name__ == "__main__":
         registradas = [
             (test_inversiones_crud_y_validaciones, lambda: test_inversiones_crud_y_validaciones(client)),
             (test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar, lambda: test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar(client)),
+            (test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion, lambda: test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion(client)),
             (test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada, lambda: test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada(client)),
             (test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion, lambda: test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion(client)),
             (test_monedas_no_soportadas_del_mercado_se_rechazan, lambda: test_monedas_no_soportadas_del_mercado_se_rechazan(client)),

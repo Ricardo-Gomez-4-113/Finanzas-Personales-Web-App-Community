@@ -25,6 +25,7 @@ class InversionCreate(BaseModel):
     precio_promedio: float = Field(..., gt=0, le=1e12)
     precio_actual: Optional[float] = Field(None, gt=0, le=1e12)
     moneda: Optional[Literal['USD', 'MXN', 'EUR']] = None  # sin moneda: la que cotiza el mercado
+    tipo_activo: Optional[Literal['acciones', 'bonos', 'inmobiliario', 'materias_primas', 'cripto', 'otro']] = None   # sin tipo: sin clasificar
 
 
 class InversionUpdate(BaseModel):
@@ -32,6 +33,7 @@ class InversionUpdate(BaseModel):
     precio_promedio: Optional[float] = Field(None, gt=0, le=1e12)
     precio_actual: Optional[float] = Field(None, gt=0, le=1e12)
     moneda: Optional[Literal['USD', 'MXN', 'EUR']] = None
+    tipo_activo: Optional[Literal['acciones', 'bonos', 'inmobiliario', 'materias_primas', 'cripto', 'otro']] = None   # null explícito = quitar la clasificación
 
 
 # =============================================================================
@@ -144,8 +146,8 @@ def crear_inversion(item: InversionCreate, conn: sqlite3.Connection = Depends(ge
     cursor = conn.cursor()
     try:
         cursor.execute(
-            "INSERT INTO inversiones (ticker, cantidad, precio_promedio, precio_actual, moneda) VALUES (?, ?, ?, ?, ?)",
-            (ticker, item.cantidad, item.precio_promedio, precio_actual, moneda)
+            "INSERT INTO inversiones (ticker, cantidad, precio_promedio, precio_actual, moneda, tipo_activo) VALUES (?, ?, ?, ?, ?, ?)",
+            (ticker, item.cantidad, item.precio_promedio, precio_actual, moneda, item.tipo_activo)
         )
         conn.commit()
         nuevo_id = cursor.lastrowid
@@ -164,14 +166,16 @@ def actualizar_inversion(inversion_id: int, item: InversionUpdate, conn: sqlite3
     nuevo_prom = item.precio_promedio if item.precio_promedio is not None else inv["precio_promedio"]
     nuevo_act = item.precio_actual if item.precio_actual is not None else inv["precio_actual"]
     nueva_moneda = item.moneda.upper() if item.moneda else (inv["moneda"] or "USD")
+    # Un tipo omitido no cambia nada; un null explícito quita la clasificación
+    nuevo_tipo = item.tipo_activo if "tipo_activo" in item.model_fields_set else inv["tipo_activo"]
 
     cursor.execute(
         """
         UPDATE inversiones 
-        SET cantidad = ?, precio_promedio = ?, precio_actual = ?, moneda = ?, actualizado_en = CURRENT_TIMESTAMP 
+        SET cantidad = ?, precio_promedio = ?, precio_actual = ?, moneda = ?, tipo_activo = ?, actualizado_en = CURRENT_TIMESTAMP 
         WHERE id = ?
         """,
-        (nueva_cant, nuevo_prom, nuevo_act, nueva_moneda, inversion_id)
+        (nueva_cant, nuevo_prom, nuevo_act, nueva_moneda, nuevo_tipo, inversion_id)
     )
     conn.commit()
     return {"mensaje": "Inversión actualizada con éxito."}

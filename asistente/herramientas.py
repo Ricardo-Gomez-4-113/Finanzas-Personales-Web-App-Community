@@ -46,7 +46,7 @@ DECLARACIONES = [
      "descripcion": "Presupuesto: ingreso fijo base, frecuencia de cobro y tarjetas con su monto.",
      "parametros": {"type": "object", "properties": {}}},
     {"nombre": "inversiones",
-     "descripcion": "Posiciones bursátiles y cuentas con rendimiento. Por omisión usa los precios guardados (pueden estar viejos: mira actualizado_en). Con en_vivo=true cotiza el mercado ahora para dar el valor actualizado del portafolio, sin guardar nada; las posiciones con precio_en_vivo=false (listadas en sin_cotizar) no se pudieron cotizar y llevan su último precio guardado: si hay alguna, dilo al dar el total.",
+     "descripcion": "Posiciones bursátiles (cada una con su `tipo_activo`, o null si no está clasificada; `asignacion` da la distribución del portafolio por tipo) y cuentas con rendimiento. Por omisión usa los precios guardados (pueden estar viejos: mira actualizado_en). Con en_vivo=true cotiza el mercado ahora para dar el valor actualizado del portafolio, sin guardar nada; las posiciones con precio_en_vivo=false (listadas en sin_cotizar) no se pudieron cotizar y llevan su último precio guardado: si hay alguna, dilo al dar el total.",
      "parametros": {"type": "object", "properties": {"moneda_base": _MONEDA, "en_vivo": {"type": "boolean", "description": "true para valuar con cotización de mercado actual."}}}},
     {"nombre": "simular_compra",
      "descripcion": ("Calcula cuánto costaría comprar N títulos de un valor al precio de mercado de ahora y cómo quedaría lo libre hasta el próximo cobro. "
@@ -54,7 +54,9 @@ DECLARACIONES = [
                      "Si la persona nombra un valor que ya tiene (VUAA, XUSE…), pasa su ticker EXACTO tal como sale en `inversiones` (por ejemplo VUAAN.MX)."),
      "parametros": {"type": "object", "required": ["ticker", "cantidad"], "properties": {
          "ticker": {"type": "string", "description": "Ticker de bolsa, por ejemplo VUAAN.MX o VOO."},
-         "cantidad": {"type": "number", "description": "Cuántos títulos se compararían (mayor que cero)."}}}},
+         "cantidad": {"type": "number", "description": "Cuántos títulos se compararían (mayor que cero)."},
+         "tipo_activo": {"type": "string", "enum": ["acciones", "bonos", "inmobiliario", "materias_primas", "cripto", "otro"],
+                         "description": "Solo si el valor NO está ya en el portafolio y la persona dice de qué tipo es («compro 2 de VOO, que son acciones»). Si ya lo tiene, se usa su tipo registrado. Nunca lo adivines por el nombre del ETF."}}}},
     {"nombre": "categorias",
      "descripcion": "Lista de categorías de movimientos que existen en la cuenta.",
      "parametros": {"type": "object", "properties": {}}},
@@ -202,7 +204,7 @@ class Herramientas:
         return {"posiciones": self._api("/api/inversiones", params),
                 "cuentas_con_rendimiento": self._api("/api/rendimiento", {"moneda_base": moneda})}
 
-    def _simular_compra(self, ticker, cantidad):
+    def _simular_compra(self, ticker, cantidad, tipo_activo=None):
         """La cuenta de una compra hipotética, hecha aquí y no por el modelo: precio de mercado de ahora convertido a pesos, costo, lo que
         hay libre hasta el próximo cobro y lo que quedaría. No escribe nada ni mueve el saldo (las inversiones son una calculadora)."""
         from finanzas_core import convertir
@@ -210,6 +212,9 @@ class Herramientas:
             raise _ArgumentoInvalido("ticker debe ser un símbolo de bolsa, por ejemplo VUAAN.MX.")
         if isinstance(cantidad, bool) or not isinstance(cantidad, (int, float)) or not 0 < cantidad <= 1e7:
             raise _ArgumentoInvalido("cantidad debe ser un número de títulos mayor que cero.")
+        from finanzas_core import TIPOS_ACTIVO
+        if tipo_activo is not None and tipo_activo not in TIPOS_ACTIVO:
+            raise _ArgumentoInvalido("tipo_activo debe ser uno de: " + ", ".join(TIPOS_ACTIVO) + ".")
         simbolo = ticker.strip().upper()
         cotizacion = self._api(f"/api/inversiones/cotizar/{simbolo}")
         precio, moneda = float(cotizacion["precio"]), str(cotizacion["moneda"]).upper()
@@ -233,19 +238,24 @@ class Herramientas:
         }
         if queda_c < 0:
             resultado["faltan_mxn"] = -queda_c / 100
-        resultado["portafolio"] = self._pesos_tras_la_compra(simbolo, costo_c)
+        resultado["portafolio"] = self._pesos_tras_la_compra(simbolo, costo_c, tipo_activo)
         return resultado
 
-    def _pesos_tras_la_compra(self, simbolo, costo_c):
+    def _pesos_tras_la_compra(self, simbolo, costo_c, tipo_nuevo=None):
         """Peso de cada posición en el portafolio antes y después de comprar por `costo_c` centavos de `simbolo` (nueva o ya tenida).
         Valúa con el mercado de ahora; si no se puede (demasiadas posiciones), con los precios guardados y lo dice."""
         try:
             cartera, en_vivo = self._api("/api/inversiones", {"moneda_base": "MXN", "en_vivo": "true"}), True
         except _ArgumentoInvalido:
             cartera, en_vivo = self._api("/api/inversiones", {"moneda_base": "MXN"}), False
-        antes = {}
+        from finanzas_core import SIN_CLASIFICAR, TIPOS_ACTIVO
+        antes, tipo_de = {}, {}
         for p in cartera.get("posiciones", []):
-            antes[str(p["ticker"]).upper()] = antes.get(str(p["ticker"]).upper(), 0) + round(float(p["valor_actual"]) * 100)
+            t = str(p["ticker"]).upper()
+            antes[t] = antes.get(t, 0) + round(float(p["valor_actual"]) * 100)
+            tipo_de[t] = p.get("tipo_activo") if p.get("tipo_activo") in TIPOS_ACTIVO else None
+        if not tipo_de.get(simbolo):
+            tipo_de[simbolo] = tipo_nuevo   # un valor nuevo o sin clasificar: solo se clasifica si la persona dijo su tipo
         despues = dict(antes)
         despues[simbolo] = despues.get(simbolo, 0) + costo_c
         total_antes, total_despues = sum(antes.values()), sum(despues.values())
@@ -257,12 +267,31 @@ class Herramientas:
                   "valor_despues_mxn": v / 100, "es_la_compra": t == simbolo, "ya_la_tenia": t in antes}
                  for t, v in despues.items()]
         filas.sort(key=lambda f: (-f["peso_despues_pct"], f["ticker"]))
+
+        def por(valores):
+            acumulado = {}
+            for t, v in valores.items():
+                clase = tipo_de.get(t) or SIN_CLASIFICAR
+                acumulado[clase] = acumulado.get(clase, 0) + v
+            return acumulado
+        clases_antes, clases_despues = por(antes), por(despues)
+        por_tipo = [{"tipo": c, "etiqueta": TIPOS_ACTIVO.get(c, "Sin clasificar"),
+                     "peso_antes_pct": peso(clases_antes.get(c, 0), total_antes), "peso_despues_pct": peso(clases_despues.get(c, 0), total_despues),
+                     "cambio_en_puntos": round(peso(clases_despues.get(c, 0), total_despues) - peso(clases_antes.get(c, 0), total_antes), 2),
+                     "posiciones": sorted(t for t in despues if (tipo_de.get(t) or SIN_CLASIFICAR) == c)}
+                    for c in set(clases_antes) | set(clases_despues)]
+        por_tipo.sort(key=lambda f: (-f["peso_despues_pct"], f["etiqueta"]))
+        sin_clasificar = sorted(t for t in despues if not tipo_de.get(t))
         return {
             "valor_antes_mxn": total_antes / 100, "valor_despues_mxn": total_despues / 100,
             "valuado_con": "precios de mercado de ahora" if en_vivo else "precios guardados (pueden estar viejos)",
             "sin_cotizar": cartera.get("sin_cotizar", []) if en_vivo else [],
             "posiciones": filas,
-            "nota": "Los pesos son por posición: la app no guarda el tipo de activo (acciones, bonos, regiones), así que no hay porcentajes por clase.",
+            "por_tipo": por_tipo,
+            "sin_clasificar": sin_clasificar,
+            "nota": ("Los pesos por tipo salen del tipo de activo que la persona eligió en cada posición. " + (
+                f"Sin tipo registrado: {', '.join(sin_clasificar)}. No inventes su tipo; dile que puede elegirlo en la app (Inversiones, editar posición) "
+                "o decirte de qué tipo es la compra." if sin_clasificar else "Todas las posiciones están clasificadas.")),
         }
 
     @staticmethod

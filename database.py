@@ -32,7 +32,7 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 TENANTS_DIR = os.path.join(DATA_DIR, "tenants")
 
 # Versión actual del esquema de base de datos de cada tenant
-CURRENT_TENANT_SCHEMA_VERSION = 24
+CURRENT_TENANT_SCHEMA_VERSION = 25
 
 
 # =============================================================================
@@ -666,6 +666,15 @@ def apply_lazy_migrations(conn: sqlite3.Connection) -> None:
                 _tolerar_columna_existente(error)
         cursor.execute("PRAGMA user_version = 24;")
         current_version = 24
+
+    if current_version < 25 and CURRENT_TENANT_SCHEMA_VERSION >= 25:
+        # Tipo de activo de cada posición bursátil (acciones, bonos…), para el asset allocation. NULL = sin clasificar: nada se adivina.
+        try:
+            cursor.execute("ALTER TABLE inversiones ADD COLUMN tipo_activo TEXT;")
+        except sqlite3.OperationalError as error:
+            _tolerar_columna_existente(error)
+        cursor.execute("PRAGMA user_version = 25;")
+        current_version = 25
 
     conn.commit()
 

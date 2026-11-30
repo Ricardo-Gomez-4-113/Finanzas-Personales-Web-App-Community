@@ -40,6 +40,40 @@ def ahora_local() -> datetime:
 
 MONEDAS_SOPORTADAS = ("USD", "MXN", "EUR")
 
+# Tipo de activo de una posición bursátil: lo elige la persona (la app no lo adivina por el nombre del ETF). Sin elegir = «sin clasificar».
+TIPOS_ACTIVO = {
+    "acciones": "Acciones",
+    "bonos": "Bonos",
+    "inmobiliario": "Inmobiliario",
+    "materias_primas": "Materias primas",
+    "cripto": "Cripto",
+    "otro": "Otro",
+}
+SIN_CLASIFICAR = "sin_clasificar"
+ETIQUETA_SIN_CLASIFICAR = "Sin clasificar"
+
+
+def asignacion_por_tipo(posiciones: Iterable[Any]) -> list:
+    """Distribución del portafolio por tipo de activo: [{tipo, etiqueta, valor, peso_porcentaje, tickers}], de mayor a menor peso.
+    Cada posición trae `valor_actual` (en la moneda base) y, si se clasificó, `tipo_activo`. Lo sin clasificar va en su propio renglón."""
+    por_tipo: Dict[str, Dict[str, Any]] = {}
+    for p in posiciones:
+        tipo = p.get("tipo_activo") if p.get("tipo_activo") in TIPOS_ACTIVO else SIN_CLASIFICAR
+        fila = por_tipo.setdefault(tipo, {"centavos": 0, "tickers": []})
+        fila["centavos"] += round(float(p["valor_actual"]) * 100)
+        if p.get("ticker"):
+            fila["tickers"].append(p["ticker"])
+    total = sum(f["centavos"] for f in por_tipo.values())
+    filas = [{
+        "tipo": tipo,
+        "etiqueta": TIPOS_ACTIVO.get(tipo, ETIQUETA_SIN_CLASIFICAR),
+        "valor": f["centavos"] / 100,
+        "peso_porcentaje": round(f["centavos"] / total * 100, 2) if total > 0 else 0.0,
+        "tickers": f["tickers"],
+    } for tipo, f in por_tipo.items()]
+    filas.sort(key=lambda f: (-f["peso_porcentaje"], f["etiqueta"]))
+    return filas
+
 
 def _tasa_valida(tasa) -> bool:
     """Una tasa de cambio sirve solo si es un número finito y mayor que cero."""
@@ -135,7 +169,8 @@ def valorar_posiciones(filas: Iterable[Any], moneda_base: str, tasa_usd_mxn: flo
             "total_pnl": total_pnl,
             "total_pnl_porcentaje": total_pnl_pct
         },
-        "posiciones": posiciones
+        "posiciones": posiciones,
+        "asignacion": asignacion_por_tipo(posiciones),
     }
 
 

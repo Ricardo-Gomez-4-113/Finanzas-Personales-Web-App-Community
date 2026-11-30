@@ -1263,6 +1263,44 @@ def test_inversion_nueva_aparece_en_el_portafolio(navegador, base):
         ctx.close()
 
 
+def test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion(navegador, base):
+    usuario, clave = _usuario_nuevo("tipo")
+    ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
+    try:
+        _entrar(page, base, usuario, clave)
+        _ir(page, "tab-inversiones")
+        for ticker, tipo in (("VOO", "acciones"), ("BND", "")):
+            _abrir_formulario(page, "posicion")
+            page.fill("#inv-ticker", ticker)
+            page.fill("#inv-cantidad", "2")
+            page.fill("#inv-precio-promedio", "100")
+            page.fill("#inv-precio-actual", "100")
+            page.select_option("#inv-tipo", tipo)
+            page.click("#form-inversion [type=submit]")
+            _esperar(page, f"[...document.querySelectorAll('#tabla-inversiones tr')].some(tr => tr.textContent.includes('{ticker}'))")
+        _esperar(page, "document.getElementById('asignacion-tipos').textContent.includes('Sin clasificar')")
+        texto = page.inner_text("#asignacion-tipos")
+        assert "Acciones" in texto and "50.0%" in texto and "Sin clasificar" in texto and "Hay posiciones sin clasificar" in texto, texto
+        assert "Acciones" in page.inner_text("#tabla-inversiones tr:has-text('VOO')") and "Sin clasificar" in page.inner_text("#tabla-inversiones tr:has-text('BND')")
+        # Clasificar la que faltaba desde el formulario de edición: la nota y el renglón «sin clasificar» desaparecen
+        page.click("#tabla-inversiones tr:has-text('BND') .btn-editar")
+        assert page.input_value("#modal-edit-tipo") == "", "una posición sin tipo se abre como «Sin clasificar»"
+        page.select_option("#modal-edit-tipo", "bonos")
+        page.click("#form-editar-inversion [type=submit]")
+        _esperar(page, "!document.getElementById('asignacion-tipos').textContent.includes('Sin clasificar')")
+        texto = page.inner_text("#asignacion-tipos")
+        assert "Bonos" in texto and "Acciones" in texto and "Hay posiciones sin clasificar" not in texto, texto
+        # Volver a abrirla la muestra con su tipo, y quitarlo la deja sin clasificar otra vez
+        page.click("#tabla-inversiones tr:has-text('BND') .btn-editar")
+        assert page.input_value("#modal-edit-tipo") == "bonos"
+        page.select_option("#modal-edit-tipo", "")
+        page.click("#form-editar-inversion [type=submit]")
+        _esperar(page, "document.getElementById('asignacion-tipos').textContent.includes('Sin clasificar')")
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
 def test_fijo_quincenal_y_gasto_con_su_ingreso(navegador, base):
     usuario, clave = _usuario_nuevo("rec")
     ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
@@ -3314,6 +3352,7 @@ if __name__ == "__main__":
                 (test_menu_de_usuario_sin_eliminar_cuenta_y_rol_solo_para_admin, lambda: test_menu_de_usuario_sin_eliminar_cuenta_y_rol_solo_para_admin(navegador, base)),
                 (test_menu_usuario_teclado_y_hoja_movil, lambda: test_menu_usuario_teclado_y_hoja_movil(navegador, base)),
                 (test_inversion_nueva_aparece_en_el_portafolio, lambda: test_inversion_nueva_aparece_en_el_portafolio(navegador, base)),
+                (test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion, lambda: test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion(navegador, base)),
                 (test_fijo_quincenal_y_gasto_con_su_ingreso, lambda: test_fijo_quincenal_y_gasto_con_su_ingreso(navegador, base)),
                 (test_las_tipografias_se_cargan_desde_este_servidor_sin_pedir_nada_a_terceros, lambda: test_las_tipografias_se_cargan_desde_este_servidor_sin_pedir_nada_a_terceros(navegador, base)),
                 (test_el_login_no_roba_el_foco_a_la_contrasena_a_los_80_ms, lambda: test_el_login_no_roba_el_foco_a_la_contrasena_a_los_80_ms(navegador, base)),

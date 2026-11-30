@@ -6,11 +6,60 @@ import { abrirModalFormulario, actualizarIndicadorTasa, apiFetch, avisoFormulari
 import { confirmar } from './confirmar.js';
 
 
+const ETIQUETA_TIPO = {
+    acciones: 'Acciones', bonos: 'Bonos', inmobiliario: 'Inmobiliario', materias_primas: 'Materias primas', cripto: 'Cripto', otro: 'Otro',
+};
+
+/** Distribución por tipo de activo, la calcula el servidor (finanzas_core.asignacion_por_tipo): aquí solo se pinta. */
+function pintarAsignacionTipos(asignacion) {
+    const caja = document.getElementById('asignacion-tipos');
+    if (!caja) return;
+    caja.replaceChildren();
+    if (!asignacion || !asignacion.length) {
+        caja.classList.add('hidden');
+        return;
+    }
+    caja.classList.remove('hidden');
+    const titulo = document.createElement('h4');
+    titulo.className = 'asignacion-titulo';
+    titulo.textContent = 'Por tipo de activo';
+    caja.appendChild(titulo);
+    const lista = document.createElement('ul');
+    lista.className = 'asignacion-lista';
+    for (const fila of asignacion) {
+        const item = document.createElement('li');
+        item.className = 'asignacion-fila' + (fila.tipo === 'sin_clasificar' ? ' asignacion-sin' : '');
+        const cabecera = document.createElement('div');
+        cabecera.className = 'asignacion-cabecera';
+        const nombre = document.createElement('span');
+        nombre.textContent = fila.etiqueta;
+        const pct = document.createElement('strong');
+        pct.textContent = `${Number(fila.peso_porcentaje).toFixed(1)}%`;
+        cabecera.append(nombre, pct);
+        const pista = document.createElement('div');
+        pista.className = 'asignacion-pista';
+        const barra = document.createElement('span');
+        barra.className = 'asignacion-barra';
+        barra.style.width = `${Math.min(100, Math.max(0, Number(fila.peso_porcentaje)))}%`;
+        pista.appendChild(barra);
+        item.append(cabecera, pista);
+        lista.appendChild(item);
+    }
+    caja.appendChild(lista);
+    if (asignacion.some(f => f.tipo === 'sin_clasificar')) {
+        const nota = document.createElement('p');
+        nota.className = 'asignacion-nota';
+        nota.textContent = 'Hay posiciones sin clasificar. Edítalas para elegir su tipo y completar la distribución.';
+        caja.appendChild(nota);
+    }
+}
+
+
 export async function cargarInversiones() {
     try {
         const res = await apiFetch(`/api/inversiones?moneda_base=${encodeURIComponent(estado.monedaGlobal)}`);
         const data = await leerJson(res, 'No se pudieron cargar las inversiones.');
-        const { resumen, posiciones, tasa_usd_mxn } = data;
+        const { resumen, posiciones, tasa_usd_mxn, asignacion } = data;
 
         if (tasa_usd_mxn) {
             estado.tasasCambio.MXN = tasa_usd_mxn;
@@ -60,7 +109,7 @@ export async function cargarInversiones() {
 
                     estado.cache.inversiones[pos.id] = pos;
                     tr.innerHTML = `
-                        <td><strong>${escapeHTML(pos.ticker)}</strong></td>
+                        <td><strong>${escapeHTML(pos.ticker)}</strong><br><small class="texto-tenue texto-xs">${escapeHTML(ETIQUETA_TIPO[pos.tipo_activo] || 'Sin clasificar')}</small></td>
                         <td><span class="badge-peso ${claseBadgeMoneda}">${escapeHTML(pos.moneda)}</span></td>
                         <td>${escapeHTML(String(pos.cantidad))}</td>
                         <td>${montoHTML(pos.precio_promedio)} <small class="texto-tenue">${escapeHTML(pos.moneda)}</small></td>
@@ -79,6 +128,7 @@ export async function cargarInversiones() {
         }
 
         actualizarGraficaDona(posiciones);
+        pintarAsignacionTipos(asignacion);
 
     } catch (error) {
         if (error.esHttp) toast(error.message, 'error');
@@ -391,6 +441,7 @@ if (formInversion) {
         const actualVal = document.getElementById('inv-precio-actual').value;
         const precio_actual = actualVal ? parseFloat(actualVal) : null;
         const moneda = document.getElementById('inv-moneda')?.value || 'USD';
+        const tipo_activo = document.getElementById('inv-tipo')?.value || null;
         avisoFormulario('inv-mensaje');
 
         if (!ticker || isNaN(cantidad) || cantidad <= 0 || isNaN(precio_promedio) || precio_promedio <= 0) {
@@ -410,7 +461,7 @@ if (formInversion) {
             const res = await apiFetch('/api/inversiones', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ticker, cantidad, precio_promedio, precio_actual, moneda })
+                body: JSON.stringify({ ticker, cantidad, precio_promedio, precio_actual, moneda, tipo_activo })
             });
 
             if (res.ok) {
@@ -499,7 +550,7 @@ export async function sincronizarPrecios() {
 // 11. MODALES DE EDICIÓN: INVERSIONES Y MOVIMIENTOS
 // =============================================================================
 
-export function abrirModalEditarInversion(id, ticker, cantidad, precio_promedio, moneda) {
+export function abrirModalEditarInversion(id, ticker, cantidad, precio_promedio, moneda, tipo_activo) {
     const inputId = document.getElementById('modal-edit-id');
     const lblTicker = document.getElementById('modal-edit-ticker');
     const inputCant = document.getElementById('modal-edit-cantidad');
@@ -511,6 +562,8 @@ export function abrirModalEditarInversion(id, ticker, cantidad, precio_promedio,
     if (inputCant) inputCant.value = cantidad;
     if (inputProm) inputProm.value = precio_promedio;
     if (lblMoneda) lblMoneda.textContent = moneda || 'USD';
+    const selTipo = document.getElementById('modal-edit-tipo');
+    if (selTipo) selTipo.value = ETIQUETA_TIPO[tipo_activo] ? tipo_activo : '';
     const selMoneda = document.getElementById('modal-edit-moneda-select');
     if (selMoneda) {
         selMoneda.value = ['USD', 'MXN', 'EUR'].includes(moneda) ? moneda : 'USD';
@@ -555,7 +608,7 @@ export async function guardarEdicionInversion(e) {
         const res = await apiFetch(`/api/inversiones/${id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cantidad, precio_promedio, moneda: document.getElementById('modal-edit-moneda-select')?.value || undefined })
+            body: JSON.stringify({ cantidad, precio_promedio, moneda: document.getElementById('modal-edit-moneda-select')?.value || undefined, tipo_activo: document.getElementById('modal-edit-tipo')?.value || null })
         });
 
         if (res.ok) {
@@ -575,7 +628,7 @@ export async function guardarEdicionInversion(e) {
 export function abrirModalEditarInversionPorId(id) {
     const pos = estado.cache.inversiones[id];
     if (!pos) return;
-    abrirModalEditarInversion(pos.id, pos.ticker, pos.cantidad, pos.precio_promedio, pos.moneda);
+    abrirModalEditarInversion(pos.id, pos.ticker, pos.cantidad, pos.precio_promedio, pos.moneda, pos.tipo_activo);
 }
 
 Object.assign(window, {

@@ -49,7 +49,7 @@ PASS = "Passw0rd#Test1"
 HOY = date(2026, 11, 9)
 
 import routers.inversiones as _inversiones  # noqa: E402
-PRECIOS_FIJOS = {"VUAAN.MX": (2805.0, "MXN"), "VOO": (500.0, "USD")}
+PRECIOS_FIJOS = {"VUAAN.MX": (2805.0, "MXN"), "VOO": (500.0, "USD"), "BND": (80.0, "USD")}
 _inversiones.consultar_precio_y_moneda_mercado = lambda t: PRECIOS_FIJOS.get(t.upper(), (None, None))   # el mercado real no entra a las pruebas
 _inversiones.cotizar_varios = lambda ts: {t: PRECIOS_FIJOS.get(t.upper(), (None, None)) for t in ts}
 
@@ -849,6 +849,47 @@ def test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues(client):
     assert sin_posiciones["valor_antes_mxn"] == 0 and sin_posiciones["posiciones"][0]["peso_antes_pct"] == 0.0 and sin_posiciones["posiciones"][0]["peso_despues_pct"] == 100.0, sin_posiciones
 
 
+def test_simular_compra_da_el_asset_allocation_por_tipo_y_no_adivina_el_de_lo_sin_clasificar(client):
+    uid, sesion = _cuenta(client, "asist_alloc_por_tipo")
+    _fondear(client, sesion)
+    for ticker, cant, prom, actual, moneda, tipo in (("VUAAN.MX", 10, 2000.0, 2805.0, "MXN", "acciones"), ("VOO", 2, 400.0, 500.0, "USD", None)):
+        cuerpo = {"ticker": ticker, "cantidad": cant, "precio_promedio": prom, "precio_actual": actual, "moneda": moneda}
+        if tipo:
+            cuerpo["tipo_activo"] = tipo
+        assert client.post("/api/inversiones", json=cuerpo, headers=sesion).status_code == 201
+    h = _herramientas(client, uid)
+    tasa = client.get("/api/tipo-cambio", headers=sesion).json()["tasas"]["MXN"]
+    voo_c = round(2 * 500.0 * tasa * 100)
+    vuaan_c, compra_c = 28050 * 100, 561000
+
+    # Comprar de un valor clasificado: por tipo suben las acciones y lo sin clasificar (VOO) cede peso y se avisa
+    r = h.ejecutar("simular_compra", {"ticker": "VUAAN.MX", "cantidad": 2})["portafolio"]
+    tipos = {f["tipo"]: f for f in r["por_tipo"]}
+    assert set(tipos) == {"acciones", "sin_clasificar"} and r["sin_clasificar"] == ["VOO"], r
+    assert tipos["acciones"]["peso_antes_pct"] == round(vuaan_c / (vuaan_c + voo_c) * 100, 2), tipos
+    assert tipos["acciones"]["peso_despues_pct"] == round((vuaan_c + compra_c) / (vuaan_c + voo_c + compra_c) * 100, 2), tipos
+    assert tipos["sin_clasificar"]["posiciones"] == ["VOO"] and tipos["sin_clasificar"]["cambio_en_puntos"] < 0, tipos
+    assert abs(sum(f["peso_despues_pct"] for f in r["por_tipo"]) - 100) < 0.05 and "No inventes" in r["nota"], r
+
+    # Un valor nuevo sin tipo cae en «sin clasificar»; si la persona dice su tipo, se clasifica con él
+    nuevo = h.ejecutar("simular_compra", {"ticker": "BND", "cantidad": 10})["portafolio"]
+    assert "BND" in next(f for f in nuevo["por_tipo"] if f["tipo"] == "sin_clasificar")["posiciones"] and sorted(nuevo["sin_clasificar"]) == ["BND", "VOO"], nuevo
+    con_tipo = h.ejecutar("simular_compra", {"ticker": "BND", "cantidad": 10, "tipo_activo": "bonos"})["portafolio"]
+    bonos = next(f for f in con_tipo["por_tipo"] if f["tipo"] == "bonos")
+    assert bonos["posiciones"] == ["BND"] and bonos["peso_antes_pct"] == 0.0 and bonos["peso_despues_pct"] > 0 and con_tipo["sin_clasificar"] == ["VOO"], con_tipo
+    # Un tipo que no existe se rechaza
+    assert set(h.ejecutar("simular_compra", {"ticker": "BND", "cantidad": 1, "tipo_activo": "casas"})) == {"error"}
+
+    # Con todo clasificado ya no hay aviso
+    voo_id = next(p["id"] for p in client.get("/api/inversiones", headers=sesion).json()["posiciones"] if p["ticker"] == "VOO")
+    assert client.put(f"/api/inversiones/{voo_id}", json={"tipo_activo": "bonos"}, headers=sesion).status_code == 200
+    completo = h.ejecutar("simular_compra", {"ticker": "VUAAN.MX", "cantidad": 1})["portafolio"]
+    assert completo["sin_clasificar"] == [] and {f["tipo"] for f in completo["por_tipo"]} == {"acciones", "bonos"} and "Todas" in completo["nota"], completo
+    # La herramienta de inversiones también entrega la distribución
+    inv = h.ejecutar("inversiones", {})["posiciones"]
+    assert {f["tipo"] for f in inv["asignacion"]} == {"acciones", "bonos"}, inv
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -864,6 +905,7 @@ if __name__ == "__main__":
             (test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza, lambda: test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza(client)),
             (test_el_texto_del_asistente_sale_sin_formato_markdown, lambda: test_el_texto_del_asistente_sale_sin_formato_markdown(client)),
             (test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues, lambda: test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues(client)),
+            (test_simular_compra_da_el_asset_allocation_por_tipo_y_no_adivina_el_de_lo_sin_clasificar, lambda: test_simular_compra_da_el_asset_allocation_por_tipo_y_no_adivina_el_de_lo_sin_clasificar(client)),
             (test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente, lambda: test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente(client)),
             (test_acotar_recorta_listas_y_textos_largos, lambda: test_acotar_recorta_listas_y_textos_largos()),
             (test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra, lambda: test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra(client)),
