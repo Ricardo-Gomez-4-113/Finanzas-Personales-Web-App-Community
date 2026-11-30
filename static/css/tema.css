@@ -2253,3 +2253,15 @@
 :root .asignacion-sin .asignacion-barra { background: var(--text-muted); }
 :root .asignacion-sin .asignacion-cabecera { color: var(--text-muted); }
 :root .asignacion-nota { margin: 10px 0 0; font-size: var(--fs-xs); color: var(--text-muted); }
+
+/* Menú colapsado (68 px): el logo y la flecha de expandir no caben lado a lado y el logo quedaba recortado. Van uno sobre otro,
+   centrados, dentro de la misma altura de la barra superior. */
+:root .app-sidebar.sidebar-collapsed .sidebar-header {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 8px;
+}
+:root .app-sidebar.sidebar-collapsed .sidebar-brand { flex: none; overflow: visible; }
+:root .app-sidebar.sidebar-collapsed .finora-logo-svg { width: 26px; height: 26px; }
+:root .app-sidebar.sidebar-collapsed .btn-sidebar-collapse { width: 44px; height: 24px; }

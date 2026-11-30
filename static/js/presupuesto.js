@@ -129,6 +129,9 @@ function renderDistribucionPago(u) {
         </div>`;
 }
 
+// El 31 no existe en todos los meses: el motor lo corre al último día de cada mes corto, así que se muestra como «Fin de mes» en vez de una fecha imposible
+export const etiquetaDiaPago = (dia) => (Number(dia) === 31 ? 'Fin de mes' : `Día ${dia}`);
+
 // Un bloque por pago activo: día de cobro, distribución del ingreso y tarjetas de ese pago
 function renderPagos(data) {
     const lista = document.getElementById('pres-pagos-lista');
@@ -140,7 +143,7 @@ function renderPagos(data) {
     activos.forEach(u => {
         const nombre = nombrePago(u.orden, cfg.frecuencia);
         const opcionesDia = ['<option value="">Sin fecha</option>']
-            .concat(Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${u.dia_pago === i + 1 ? 'selected' : ''}>Día ${i + 1}</option>`))
+            .concat(Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${u.dia_pago === i + 1 ? 'selected' : ''}>${etiquetaDiaPago(i + 1)}</option>`))
             .join('');
         const bloque = document.createElement('section');
         bloque.className = 'card pres-pago';
@@ -151,7 +154,7 @@ function renderPagos(data) {
                     <span>Ingreso de este pago: ${montoMxnHTML(u.ingreso)}</span>
                 </div>
                 <label class="pres-pago-dia-label">Día de cobro
-                    <select class="select-calc pres-pago-dia" aria-label="Día de cobro de ${escapeHTML(nombre)}">${opcionesDia}</select>
+                    <select class="select-calc pres-pago-dia" aria-label="Día de cobro de ${escapeHTML(nombre)}" title="Si el mes no tiene ese día (29, 30 o 31), se cobra el último día del mes">${opcionesDia}</select>
                 </label>
             </div>
             ${renderDistribucionPago(u)}
@@ -184,9 +187,9 @@ function renderGridTarjetas(pago, grid) {
         const eq = t.equivalentes || {};
         const pctPago = pago.ingreso > 0 ? (t.monto / pago.ingreso) * 100 : 0;
         const diaBadge = pago.dia_pago ? `
-            <span class="pres-card-dia-badge" title="Día de cargo de este pago: ${pago.dia_pago}">
+            <span class="pres-card-dia-badge" title="${Number(pago.dia_pago) === 31 ? 'Se cobra el último día de cada mes' : `Día de cargo de este pago: ${pago.dia_pago}`}">
                 <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-                Día ${pago.dia_pago}
+                ${etiquetaDiaPago(pago.dia_pago)}
             </span>` : '';
 
         card.innerHTML = `

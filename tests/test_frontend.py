@@ -743,6 +743,35 @@ def test_presupuesto_muestra_totales_en_una_linea(navegador, base):
         ctx.close()
 
 
+def test_el_dia_31_del_presupuesto_se_muestra_como_fin_de_mes(navegador, base):
+    """El 31 no existe en todos los meses (el motor lo corre al último día): «Día 31» era una fecha imposible en noviembre."""
+    ctx, page, errores = _flujo_escenario(navegador, base)
+    try:
+        _ir(page, "tab-presupuesto")
+        page.wait_for_selector(".pres-pago-dia")
+        assert page.inner_text(".pres-pago-dia option[value='31']") == "Fin de mes"
+        assert page.inner_text(".pres-pago-dia option[value='30']") == "Día 30" and page.inner_text(".pres-pago-dia option[value='1']") == "Día 1"
+        etiquetas = page.evaluate("import('/static/js/presupuesto.js').then(m => [m.etiquetaDiaPago(31), m.etiquetaDiaPago(15), m.etiquetaDiaPago('31')])")
+        assert etiquetas == ["Fin de mes", "Día 15", "Fin de mes"], etiquetas
+        # Una tarjeta en el primer pago (con un ingreso base que la cubra), y elegir el 31 como día de cobro: la tarjeta lo muestra como «Fin de mes»
+        cabecera = "headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('jwt_token')}"
+        cfg = page.evaluate("() => fetch('/api/presupuesto/config', {method: 'PUT', " + cabecera + ", body: JSON.stringify({ingreso_base: 10000, frecuencia: 'mensual', subdivision_tipo: 'ninguna'})}).then(async r => r.status + ' ' + await r.text())")
+        assert cfg.startswith("200"), cfg
+        creada = page.evaluate("() => fetch('/api/presupuesto/tarjetas', {method: 'POST', " + cabecera + ", body: JSON.stringify({nombre: 'Ahorro del 31', monto: 100, unidad_orden: 1, tipo: 'normal'})}).then(async r => r.status + ' ' + await r.text())")
+        assert creada.startswith(("200", "201")), creada
+        page.evaluate("document.querySelector('[data-tab=\"tab-movimientos\"]').click()")
+        _ir(page, "tab-presupuesto")
+        page.wait_for_selector(".pres-pago-dia")
+        page.select_option(".pres-pago-dia >> nth=0", "31")
+        _esperar(page, "[...document.querySelectorAll('.pres-card-dia-badge')].some(b => b.textContent.includes('Fin de mes'))")
+        textos = page.locator(".pres-card-dia-badge").all_inner_texts()
+        assert textos and not any("31" in x for x in textos), textos
+        page.evaluate("() => fetch('/api/presupuesto', {headers: {Authorization: 'Bearer ' + localStorage.getItem('jwt_token')}}).then(r => r.json()).then(d => d.tarjetas.filter(x => x.nombre === 'Ahorro del 31').forEach(x => fetch('/api/presupuesto/tarjetas/' + x.id, {method: 'DELETE', headers: {Authorization: 'Bearer ' + localStorage.getItem('jwt_token')}})))")
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
 def test_selector_de_periodo_cambia_las_tarjetas(navegador, base):
     ctx, page, errores = _flujo_escenario(navegador, base)
     try:
@@ -3327,6 +3356,7 @@ if __name__ == "__main__":
                 (test_doble_clic_al_guardar_tarjeta_no_duplica, lambda: test_doble_clic_al_guardar_tarjeta_no_duplica(navegador, base)),
                 (test_pagos_se_adaptan_a_la_frecuencia, lambda: test_pagos_se_adaptan_a_la_frecuencia(navegador, base)),
                 (test_presupuesto_muestra_totales_en_una_linea, lambda: test_presupuesto_muestra_totales_en_una_linea(navegador, base)),
+                (test_el_dia_31_del_presupuesto_se_muestra_como_fin_de_mes, lambda: test_el_dia_31_del_presupuesto_se_muestra_como_fin_de_mes(navegador, base)),
                 (test_selector_de_periodo_cambia_las_tarjetas, lambda: test_selector_de_periodo_cambia_las_tarjetas(navegador, base)),
                 (test_fijos_y_msi_aparecen_con_su_avance, lambda: test_fijos_y_msi_aparecen_con_su_avance(navegador, base)),
                 (test_cinta_periodos_pinta_libre_y_selecciona, lambda: test_cinta_periodos_pinta_libre_y_selecciona(navegador, base)),
