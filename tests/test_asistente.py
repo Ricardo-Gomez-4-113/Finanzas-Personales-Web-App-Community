@@ -51,6 +51,7 @@ HOY = date(2026, 11, 9)
 import routers.inversiones as _inversiones  # noqa: E402
 PRECIOS_FIJOS = {"VUAAN.MX": (2805.0, "MXN"), "VOO": (500.0, "USD")}
 _inversiones.consultar_precio_y_moneda_mercado = lambda t: PRECIOS_FIJOS.get(t.upper(), (None, None))   # el mercado real no entra a las pruebas
+_inversiones.cotizar_varios = lambda ts: {t: PRECIOS_FIJOS.get(t.upper(), (None, None)) for t in ts}
 
 
 def _cuenta(client, nombre):
@@ -816,6 +817,38 @@ def test_el_texto_del_asistente_sale_sin_formato_markdown(client):
     assert "*" not in turno.texto and "`" not in turno.texto and "__" not in turno.texto, turno.texto
 
 
+def test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues(client):
+    uid, sesion = _cuenta(client, "asist_pesos")
+    _fondear(client, sesion)
+    for ticker, cant, promedio, actual, moneda in (("VUAAN.MX", 10, 2000.0, 2805.0, "MXN"), ("VOO", 2, 400.0, 500.0, "USD")):
+        r = client.post("/api/inversiones", json={"ticker": ticker, "cantidad": cant, "precio_promedio": promedio, "precio_actual": actual, "moneda": moneda}, headers=sesion)
+        assert r.status_code == 201, r.text
+    h = _herramientas(client, uid)
+    tasa = client.get("/api/tipo-cambio", headers=sesion).json()["tasas"]["MXN"]
+
+    r = h.ejecutar("simular_compra", {"ticker": "VUAAN.MX", "cantidad": 2})
+    assert "error" not in r, r
+    cart = r["portafolio"]
+    voo_c = round(2 * 500.0 * tasa * 100)                 # valor de VOO en centavos de MXN, como lo valúa la app
+    vuaan_antes_c, compra_c = 28050 * 100, round(r["costo_mxn"] * 100)
+    assert compra_c == 561000, r
+    assert cart["valor_antes_mxn"] == (vuaan_antes_c + voo_c) / 100 and cart["valor_despues_mxn"] == (vuaan_antes_c + voo_c + compra_c) / 100, cart
+    por_ticker = {f["ticker"]: f for f in cart["posiciones"]}
+    esperado_antes = round(vuaan_antes_c / (vuaan_antes_c + voo_c) * 100, 2)
+    esperado_despues = round((vuaan_antes_c + compra_c) / (vuaan_antes_c + voo_c + compra_c) * 100, 2)
+    assert por_ticker["VUAAN.MX"]["peso_antes_pct"] == esperado_antes and por_ticker["VUAAN.MX"]["peso_despues_pct"] == esperado_despues, por_ticker
+    assert por_ticker["VUAAN.MX"]["cambio_en_puntos"] == round(esperado_despues - esperado_antes, 2) and por_ticker["VUAAN.MX"]["es_la_compra"], por_ticker
+    assert por_ticker["VOO"]["peso_despues_pct"] < por_ticker["VOO"]["peso_antes_pct"] and not por_ticker["VOO"]["es_la_compra"], por_ticker
+    assert abs(sum(f["peso_despues_pct"] for f in cart["posiciones"]) - 100) < 0.05 and cart["valuado_con"].startswith("precios de mercado"), cart
+    assert [f["ticker"] for f in cart["posiciones"]] == ["VUAAN.MX", "VOO"], "ordenadas por peso después"
+
+    # Un valor que no se tiene entra con peso 0 antes, y los demás ceden peso
+    n = h.ejecutar("simular_compra", {"ticker": "VOO", "cantidad": 1})["portafolio"]
+    assert {f["ticker"] for f in n["posiciones"]} == {"VUAAN.MX", "VOO"}
+    sin_posiciones = _herramientas(client, _cuenta(client, "asist_pesos_vacia")[0]).ejecutar("simular_compra", {"ticker": "VOO", "cantidad": 2})["portafolio"]
+    assert sin_posiciones["valor_antes_mxn"] == 0 and sin_posiciones["posiciones"][0]["peso_antes_pct"] == 0.0 and sin_posiciones["posiciones"][0]["peso_despues_pct"] == 100.0, sin_posiciones
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -830,6 +863,7 @@ if __name__ == "__main__":
             (test_simular_compra_hace_la_cuenta_con_el_precio_de_ahora_y_lo_libre_hasta_el_cobro, lambda: test_simular_compra_hace_la_cuenta_con_el_precio_de_ahora_y_lo_libre_hasta_el_cobro(client)),
             (test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza, lambda: test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza(client)),
             (test_el_texto_del_asistente_sale_sin_formato_markdown, lambda: test_el_texto_del_asistente_sale_sin_formato_markdown(client)),
+            (test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues, lambda: test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues(client)),
             (test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente, lambda: test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente(client)),
             (test_acotar_recorta_listas_y_textos_largos, lambda: test_acotar_recorta_listas_y_textos_largos()),
             (test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra, lambda: test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra(client)),

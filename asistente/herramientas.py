@@ -233,7 +233,37 @@ class Herramientas:
         }
         if queda_c < 0:
             resultado["faltan_mxn"] = -queda_c / 100
+        resultado["portafolio"] = self._pesos_tras_la_compra(simbolo, costo_c)
         return resultado
+
+    def _pesos_tras_la_compra(self, simbolo, costo_c):
+        """Peso de cada posición en el portafolio antes y después de comprar por `costo_c` centavos de `simbolo` (nueva o ya tenida).
+        Valúa con el mercado de ahora; si no se puede (demasiadas posiciones), con los precios guardados y lo dice."""
+        try:
+            cartera, en_vivo = self._api("/api/inversiones", {"moneda_base": "MXN", "en_vivo": "true"}), True
+        except _ArgumentoInvalido:
+            cartera, en_vivo = self._api("/api/inversiones", {"moneda_base": "MXN"}), False
+        antes = {}
+        for p in cartera.get("posiciones", []):
+            antes[str(p["ticker"]).upper()] = antes.get(str(p["ticker"]).upper(), 0) + round(float(p["valor_actual"]) * 100)
+        despues = dict(antes)
+        despues[simbolo] = despues.get(simbolo, 0) + costo_c
+        total_antes, total_despues = sum(antes.values()), sum(despues.values())
+
+        def peso(valor, total):
+            return round(valor / total * 100, 2) if total > 0 else 0.0
+        filas = [{"ticker": t, "peso_antes_pct": peso(antes.get(t, 0), total_antes), "peso_despues_pct": peso(v, total_despues),
+                  "cambio_en_puntos": round(peso(v, total_despues) - peso(antes.get(t, 0), total_antes), 2),
+                  "valor_despues_mxn": v / 100, "es_la_compra": t == simbolo, "ya_la_tenia": t in antes}
+                 for t, v in despues.items()]
+        filas.sort(key=lambda f: (-f["peso_despues_pct"], f["ticker"]))
+        return {
+            "valor_antes_mxn": total_antes / 100, "valor_despues_mxn": total_despues / 100,
+            "valuado_con": "precios de mercado de ahora" if en_vivo else "precios guardados (pueden estar viejos)",
+            "sin_cotizar": cartera.get("sin_cotizar", []) if en_vivo else [],
+            "posiciones": filas,
+            "nota": "Los pesos son por posición: la app no guarda el tipo de activo (acciones, bonos, regiones), así que no hay porcentajes por clase.",
+        }
 
     @staticmethod
     def _origen(m):
