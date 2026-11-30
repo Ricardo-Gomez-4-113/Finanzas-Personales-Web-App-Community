@@ -48,6 +48,10 @@ from asistente.tokens import emitir_token  # noqa: E402
 PASS = "Passw0rd#Test1"
 HOY = date(2026, 11, 9)
 
+import routers.inversiones as _inversiones  # noqa: E402
+PRECIOS_FIJOS = {"VUAAN.MX": (2805.0, "MXN"), "VOO": (500.0, "USD")}
+_inversiones.consultar_precio_y_moneda_mercado = lambda t: PRECIOS_FIJOS.get(t.upper(), (None, None))   # el mercado real no entra a las pruebas
+
 
 def _cuenta(client, nombre):
     """Crea la cuenta y devuelve (id, cabecera de sesión normal)."""
@@ -85,7 +89,7 @@ def test_el_token_del_asistente_solo_abre_las_rutas_de_lectura(client):
     uid, sesion = _cuenta(client, "asist_perm")
     h = _cabecera_asistente(uid)
     for metodo, ruta in sorted(RUTAS_LECTURA):
-        r = client.request(metodo, ruta, headers=h)
+        r = client.request(metodo, re.sub(r"\{[^}]+\}", "VOO", ruta), headers=h)
         assert r.status_code == 200, (ruta, r.status_code, r.text)
     cuerpo = {"fecha": "2026-11-01", "monto": 1, "tipo": "gasto", "categoria_id": 1, "descripcion": "x"}
     prohibidas = [
@@ -308,7 +312,8 @@ def test_el_asistente_hereda_el_rol_y_nunca_puede_mas_que_la_persona_de_atras(cl
         lectura, escritura = _cabecera_asistente(uid), _cabecera_asistente(uid, escritura=True)
         # Paridad: con el token del asistente cada ruta permitida responde lo mismo que con la sesión de esa cuenta
         for metodo, ruta in sorted(RUTAS_LECTURA):
-            assert client.request(metodo, ruta, headers=lectura).status_code == client.request(metodo, ruta, headers=sesion).status_code, (rol, ruta)
+            real = re.sub(r"\{[^}]+\}", "VOO", ruta)
+            assert client.request(metodo, real, headers=lectura).status_code == client.request(metodo, real, headers=sesion).status_code, (rol, ruta)
         casos = [("POST", "/api/transacciones", {}), ("POST", "/api/apartados/999999/movimiento", {"monto": 1, "accion": "depositar"}),
                  ("POST", "/api/recurrentes/999999/saltar", None)]
         for metodo, ruta, cuerpo in casos:
@@ -763,6 +768,54 @@ def test_saltar_un_fijo_que_aporta_a_una_meta_no_aporta_ese_ciclo(client):
     assert proxima > "2026-12-05" and guardado() == antes, (proxima, guardado(), antes)
 
 
+def test_simular_compra_hace_la_cuenta_con_el_precio_de_ahora_y_lo_libre_hasta_el_cobro(client):
+    uid, sesion = _cuenta(client, "asist_simula")
+    cat = _categoria(client, sesion)
+    _movimiento(client, sesion, "2026-11-01", 20000, "ingreso", "Nomina", cat)
+    h = _herramientas(client, uid)
+    libre = client.get("/api/resumen", params={"moneda_base": "MXN"}, headers=sesion).json()["periodo"]["libre"]
+
+    # Un valor en pesos: 2 títulos de $2,805 = $5,610. El modelo no hace la cuenta: la hace la herramienta
+    r = h.ejecutar("simular_compra", {"ticker": "vuaan.mx", "cantidad": 2})
+    assert "error" not in r, r
+    assert (r["ticker"], r["cantidad"], r["precio_por_titulo_mxn"], r["costo_mxn"]) == ("VUAAN.MX", 2, 2805.0, 5610.0), r
+    assert r["libre_hasta_el_cobro_mxn"] == libre and r["queda_despues_mxn"] == round(libre - 5610.0, 2), r
+    assert r["alcanza"] is (libre >= 5610.0) and (("faltan_mxn" in r) == (libre < 5610.0)), r
+    if not r["alcanza"]:
+        assert r["faltan_mxn"] == round(5610.0 - libre, 2), r
+    assert "simulación" in r["aviso"] and r["proximo_cobro"]["fecha"], r
+
+    # Un valor en dólares se convierte con el tipo de cambio vigente
+    tasa = client.get("/api/tipo-cambio", headers=sesion).json()["tasas"]["MXN"]
+    d = h.ejecutar("simular_compra", {"ticker": "VOO", "cantidad": 3})
+    assert d["precio_por_titulo"] == {"monto": 500.0, "moneda": "USD"} and d["precio_por_titulo_mxn"] == round(500.0 * tasa, 2), d
+    assert d["costo_mxn"] == round(round(500.0 * tasa * 100) * 3) / 100, d
+
+    # No escribe nada: ni movimientos ni posiciones
+    assert len(client.get("/api/transacciones", headers=sesion).json()) == 1
+    assert client.get("/api/inversiones", headers=sesion).json()["posiciones"] == []
+
+
+def test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza(client):
+    uid, _ = _cuenta(client, "asist_simula_mal")
+    h = _herramientas(client, uid)
+    for args in ({"ticker": "VOO", "cantidad": 0}, {"ticker": "VOO", "cantidad": -1}, {"ticker": "VOO", "cantidad": True},
+                 {"ticker": "VOO", "cantidad": "2"}, {"ticker": "VOO", "cantidad": 1e9}, {"ticker": "", "cantidad": 1},
+                 {"ticker": "VOO; DROP TABLE", "cantidad": 1}, {"ticker": "../x", "cantidad": 1}, {"ticker": "A" * 40, "cantidad": 1}, {"cantidad": 1}):
+        r = h.ejecutar("simular_compra", args)
+        assert set(r) == {"error"}, (args, r)
+    sin_cotizacion = h.ejecutar("simular_compra", {"ticker": "NOEXISTE", "cantidad": 1})
+    assert set(sin_cotizacion) == {"error"} and "NOEXISTE" in sin_cotizacion["error"], sin_cotizacion
+
+
+def test_el_texto_del_asistente_sale_sin_formato_markdown(client):
+    uid, _ = _cuenta(client, "asist_plano")
+    modelo = ModeloFalso([Respuesta(llamadas=[{"nombre": "resumen", "args": {}}]),
+                          Respuesta(texto="Tu saldo es **$1,200.00**, con `inversiones` y __algo__.")])
+    turno = Motor(modelo, _herramientas(client, uid), lambda: HOY).responder([], "hola")
+    assert "*" not in turno.texto and "`" not in turno.texto and "__" not in turno.texto, turno.texto
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -774,6 +827,9 @@ if __name__ == "__main__":
             (test_un_token_del_asistente_con_el_uso_quitado_no_se_puede_fabricar_sin_la_clave, lambda: test_un_token_del_asistente_con_el_uso_quitado_no_se_puede_fabricar_sin_la_clave(client)),
             (test_las_herramientas_leen_lo_mismo_que_la_api, lambda: test_las_herramientas_leen_lo_mismo_que_la_api(client)),
             (test_las_herramientas_validan_sus_argumentos_y_no_revientan, lambda: test_las_herramientas_validan_sus_argumentos_y_no_revientan(client)),
+            (test_simular_compra_hace_la_cuenta_con_el_precio_de_ahora_y_lo_libre_hasta_el_cobro, lambda: test_simular_compra_hace_la_cuenta_con_el_precio_de_ahora_y_lo_libre_hasta_el_cobro(client)),
+            (test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza, lambda: test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza(client)),
+            (test_el_texto_del_asistente_sale_sin_formato_markdown, lambda: test_el_texto_del_asistente_sale_sin_formato_markdown(client)),
             (test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente, lambda: test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente(client)),
             (test_acotar_recorta_listas_y_textos_largos, lambda: test_acotar_recorta_listas_y_textos_largos()),
             (test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra, lambda: test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra(client)),

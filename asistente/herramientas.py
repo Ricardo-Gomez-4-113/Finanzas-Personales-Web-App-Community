@@ -48,6 +48,13 @@ DECLARACIONES = [
     {"nombre": "inversiones",
      "descripcion": "Posiciones bursátiles y cuentas con rendimiento. Por omisión usa los precios guardados (pueden estar viejos: mira actualizado_en). Con en_vivo=true cotiza el mercado ahora para dar el valor actualizado del portafolio, sin guardar nada; las posiciones con precio_en_vivo=false (listadas en sin_cotizar) no se pudieron cotizar y llevan su último precio guardado: si hay alguna, dilo al dar el total.",
      "parametros": {"type": "object", "properties": {"moneda_base": _MONEDA, "en_vivo": {"type": "boolean", "description": "true para valuar con cotización de mercado actual."}}}},
+    {"nombre": "simular_compra",
+     "descripcion": ("Calcula cuánto costaría comprar N títulos de un valor al precio de mercado de ahora y cómo quedaría lo libre hasta el próximo cobro. "
+                     "NO registra nada: es solo la cuenta. Úsala para «¿cuánto me costaría comprar 2 títulos de X?» y «¿cómo afecta mis pesos?». "
+                     "Si la persona nombra un valor que ya tiene (VUAA, XUSE…), pasa su ticker EXACTO tal como sale en `inversiones` (por ejemplo VUAAN.MX)."),
+     "parametros": {"type": "object", "required": ["ticker", "cantidad"], "properties": {
+         "ticker": {"type": "string", "description": "Ticker de bolsa, por ejemplo VUAAN.MX o VOO."},
+         "cantidad": {"type": "number", "description": "Cuántos títulos se compararían (mayor que cero)."}}}},
     {"nombre": "categorias",
      "descripcion": "Lista de categorías de movimientos que existen en la cuenta.",
      "parametros": {"type": "object", "properties": {}}},
@@ -194,6 +201,39 @@ class Herramientas:
             params["en_vivo"] = "true"
         return {"posiciones": self._api("/api/inversiones", params),
                 "cuentas_con_rendimiento": self._api("/api/rendimiento", {"moneda_base": moneda})}
+
+    def _simular_compra(self, ticker, cantidad):
+        """La cuenta de una compra hipotética, hecha aquí y no por el modelo: precio de mercado de ahora convertido a pesos, costo, lo que
+        hay libre hasta el próximo cobro y lo que quedaría. No escribe nada ni mueve el saldo (las inversiones son una calculadora)."""
+        from finanzas_core import convertir
+        if not isinstance(ticker, str) or not re.fullmatch(r"[A-Za-z0-9.\-^=]{1,20}", ticker.strip()):
+            raise _ArgumentoInvalido("ticker debe ser un símbolo de bolsa, por ejemplo VUAAN.MX.")
+        if isinstance(cantidad, bool) or not isinstance(cantidad, (int, float)) or not 0 < cantidad <= 1e7:
+            raise _ArgumentoInvalido("cantidad debe ser un número de títulos mayor que cero.")
+        simbolo = ticker.strip().upper()
+        cotizacion = self._api(f"/api/inversiones/cotizar/{simbolo}")
+        precio, moneda = float(cotizacion["precio"]), str(cotizacion["moneda"]).upper()
+        tasas = self._api("/api/tipo-cambio").get("tasas") or {}
+        precio_mxn = convertir(precio, moneda, "MXN", float(tasas["MXN"]), float(tasas["EUR"]) if tasas.get("EUR") else None)
+        periodo = self._api("/api/resumen", {"moneda_base": "MXN"}).get("periodo") or {}
+        costo_c = round(round(precio_mxn * 100) * cantidad)               # centavos: lo que se muestra es lo que se suma
+        libre_c = round(float(periodo.get("libre", 0)) * 100)
+        queda_c = libre_c - costo_c
+        resultado = {
+            "ticker": simbolo, "cantidad": cantidad,
+            "precio_por_titulo": {"monto": round(precio, 2), "moneda": moneda},
+            "precio_por_titulo_mxn": round(precio_mxn, 2),
+            "costo_mxn": costo_c / 100,
+            "libre_hasta_el_cobro_mxn": libre_c / 100,
+            "queda_despues_mxn": queda_c / 100,
+            "alcanza": queda_c >= 0,
+            "proximo_cobro": {"fecha": periodo.get("fin"), "descripcion": (periodo.get("cobro") or {}).get("descripcion"),
+                              "monto_mxn": (periodo.get("cobro") or {}).get("monto")},
+            "aviso": "Es una simulación: no se registra nada. Las inversiones son una calculadora y no mueven el saldo de la app; esto solo muestra cuánto efectivo se necesitaría.",
+        }
+        if queda_c < 0:
+            resultado["faltan_mxn"] = -queda_c / 100
+        return resultado
 
     @staticmethod
     def _origen(m):

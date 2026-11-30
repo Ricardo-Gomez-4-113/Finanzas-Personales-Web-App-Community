@@ -24,6 +24,7 @@ RUTAS_LECTURA = frozenset({
     ("GET", "/api/recurrentes/periodos"),
     ("GET", "/api/presupuesto"),
     ("GET", "/api/inversiones"),
+    ("GET", "/api/inversiones/cotizar/{ticker}"),
     ("GET", "/api/rendimiento"),
     ("GET", "/api/categorias"),
     ("GET", "/api/tipo-cambio"),

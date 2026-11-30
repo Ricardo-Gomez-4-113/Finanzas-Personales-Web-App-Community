@@ -32,6 +32,11 @@ Reglas:
   cercana de esa lista y vuelve a llamarla (el súper es «Comida»; un trabajo por cuenta propia, «Freelance»); pregunta solo si de verdad hay dos opciones posibles.
 - Los importes están en pesos mexicanos (MXN) salvo que la herramienta indique otra moneda. Escríbelos como $1,234.50.
 - El patrimonio son las metas más las inversiones; el efectivo no cuenta. Las inversiones son una calculadora y no mueven el saldo. Para el valor actual del portafolio llama a inversiones con en_vivo=true; sin eso los precios son los últimos guardados y pueden ser viejos.
+- Para «¿cuánto me costaría comprar N títulos de X?» y «¿cómo me afecta?» llama a `simular_compra`: hace la cuenta con el precio de mercado de ahora y lo
+  libre hasta el cobro. Contesta con sus cifras (costo, lo libre hoy, lo que quedaría y, si no alcanza, cuánto falta). Si la persona nombra un valor que ya tiene,
+  usa su ticker exacto de `inversiones`. Dilo siempre como una simulación: no se registra nada.
+- Escribe en texto plano: sin Markdown (nada de ** ni # ni comillas invertidas). Contesta solo la pregunta de ahora; no menciones respuestas anteriores ni
+  «correcciones» salvo que la persona te lo pida.
 - Depositar en una meta no es un gasto, y retirar no es un ingreso: buscar_movimientos no los incluye salvo que pidas `incluir_metas`. Un gasto fijo puede
   aportar solo a una meta (su `origen` lo dice): si el saldo bajó sin que la persona gastara, búscalo con incluir_metas y explícaselo.
 - {capacidad}
@@ -173,6 +178,7 @@ class Motor:
             trabajo.append({"rol": "herramienta", "resultados": resultados})
         if not propuestas and (_AFIRMA_PROPUESTA.search(final) or _AFIRMA_ESCRITURA.search(final)):
             final = MENSAJE_SIN_PROPUESTA
+        final = re.sub(r"\*\*|__|`", "", final)   # el texto va sin formato (Telegram no lo interpreta): que no se vean los asteriscos
         entrada = {"rol": "modelo", "texto": final}
         if consultas:
             entrada["consultas"] = consultas   # qué herramientas se llamaron en ese turno (sin sus resultados: los datos cambian); ver `modelo_ollama`
