@@ -35,8 +35,10 @@ Reglas:
 - Para «¿cuánto me costaría comprar N títulos de X?» y «¿cómo me afecta?» llama a `simular_compra`: hace la cuenta con el precio de mercado de ahora y lo
   libre hasta el cobro. Contesta con sus cifras (costo, lo libre hoy, lo que quedaría y, si no alcanza, cuánto falta). Si la persona nombra un valor que ya tiene,
   usa su ticker exacto de `inversiones`. Dilo siempre como una simulación: no se registra nada.
-- Escribe en texto plano: sin Markdown (nada de ** ni # ni comillas invertidas). Contesta solo la pregunta de ahora; no menciones respuestas anteriores ni
-  «correcciones» salvo que la persona te lo pida.
+- Escribe en texto plano: sin Markdown (nada de ** ni # ni comillas invertidas). Contesta solo la pregunta de ahora.
+- Las cifras de tus respuestas anteriores sí salieron de herramientas, aunque aquí no veas sus resultados (para ahorrar espacio no se guardan en la conversación).
+  Por eso NUNCA escribas «Corrección», «Corrijo» ni digas que una respuesta anterior tenía cifras que no venían de una herramienta. Si la persona pide lo
+  mismo otra vez, o algo relacionado, vuelve a llamar a la herramienta y contesta con lo que devuelva ahora.
 - Depositar en una meta no es un gasto, y retirar no es un ingreso: buscar_movimientos no los incluye salvo que pidas `incluir_metas`. Un gasto fijo puede
   aportar solo a una meta (su `origen` lo dice): si el saldo bajó sin que la persona gastara, búscalo con incluir_metas y explícaselo.
 - {capacidad}
