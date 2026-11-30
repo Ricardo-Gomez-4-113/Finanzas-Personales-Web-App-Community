@@ -252,6 +252,52 @@ def test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucio
         assert client.get("/api/inversiones?moneda_base=MXN", headers=otro).json()["asignacion"] == []
 
 
+def test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api(client):
+    """Por HTTP real (cada llamada confirma): ligar el fijo o la tarjeta a una meta deja a los dos con la misma, y pasar un gasto a una meta lo guarda."""
+    from datetime import date
+    _crear_usuario("ruta_meta_sync")
+    h = _login(client, "ruta_meta_sync")
+    hoy = date.today().isoformat()
+    assert client.put("/api/presupuesto/config", json={"ingreso_base": 10000, "frecuencia": "mensual", "subdivision_tipo": "ninguna"}, headers=h).status_code == 200
+    tarjeta = client.post("/api/presupuesto/tarjetas", json={"nombre": "NU", "monto": 500, "unidad_orden": 1}, headers=h)
+    assert tarjeta.status_code in (200, 201), tarjeta.text
+    tid = tarjeta.json().get("id") or next(x["id"] for x in client.get("/api/presupuesto", headers=h).json()["tarjetas"] if x["nombre"] == "NU")
+    meta = client.post("/api/apartados", json={"nombre": "Fondo", "tipo": "meta", "meta_monto": 100000}, headers=h).json()["id"]
+    assert client.post("/api/recurrentes", json={"descripcion": "Nómina", "tipo": "ingreso", "frecuencia": "mensual", "monto": 20000, "fecha_inicio": hoy}, headers=h).status_code == 201
+    fijo = client.post("/api/recurrentes", json={"descripcion": "NU", "tipo": "gasto", "frecuencia": "mensual", "monto": 500, "fecha_inicio": hoy,
+                                                 "presupuesto_tarjeta_id": tid}, headers=h)
+    assert fijo.status_code == 201, fijo.text
+    fid = fijo.json()["id"]
+    metas = lambda: (next(f for f in client.get("/api/recurrentes", headers=h).json() if f["id"] == fid)["apartado_id"],
+                     next(x for x in client.get("/api/presupuesto", headers=h).json()["tarjetas"] if x["id"] == tid)["apartado_id"])
+    assert metas() == (None, None)
+    assert client.patch(f"/api/recurrentes/{fid}", json={"apartado_id": meta}, headers=h).status_code == 200
+    assert metas() == (meta, meta), "ligar el fijo liga también su tarjeta (y queda guardado)"
+    assert client.patch(f"/api/presupuesto/tarjetas/{tid}", json={"apartado_id": None}, headers=h).status_code == 200
+    assert metas() == (None, None), "desligar la tarjeta desliga sus fijos (y queda guardado)"
+    assert client.patch(f"/api/presupuesto/tarjetas/{tid}", json={"apartado_id": meta}, headers=h).status_code == 200
+    assert metas() == (meta, meta)
+
+    # Pasar un gasto suelto a la meta: la meta sube, el movimiento queda como ahorro y volver atrás lo restituye
+    cat = client.get("/api/categorias", headers=h).json()[0]["id"]
+    assert client.post("/api/transacciones", json={"fecha": hoy, "monto": 30000, "tipo": "ingreso", "categoria_id": next(c["id"] for c in client.get("/api/categorias", headers=h).json() if c["tipo"] == "ingreso"), "descripcion": "Fondeo"}, headers=h).status_code in (200, 201)
+    gasto = client.post("/api/transacciones", json={"fecha": hoy, "monto": 700, "tipo": "gasto", "categoria_id": next(c["id"] for c in client.get("/api/categorias", headers=h).json() if c["tipo"] == "gasto"), "descripcion": "Cargo olvidado"}, headers=h)
+    assert gasto.status_code in (200, 201), gasto.text
+    gid = next(x["id"] for x in client.get("/api/transacciones", headers=h).json() if x["descripcion"] == "Cargo olvidado")
+    saldo = lambda: next(a for a in client.get("/api/apartados", headers=h).json() if a["id"] == meta)["monto_actual"]
+    antes = saldo()
+    r = client.post(f"/api/transacciones/{gid}/pasar-a-meta", json={"apartado_id": meta}, headers=h)
+    assert r.status_code == 200 and r.json()["nuevo_saldo"] == antes + 700, r.text
+    assert saldo() == antes + 700 and next(x for x in client.get("/api/transacciones", headers=h).json() if x["id"] == gid)["apartado_id"] == meta
+    assert client.post(f"/api/transacciones/{gid}/pasar-a-meta", json={"apartado_id": meta}, headers=h).status_code == 400
+    assert client.post(f"/api/transacciones/{gid}/sacar-de-meta", json={}, headers=h).status_code == 200 and saldo() == antes
+    assert next(x for x in client.get("/api/transacciones", headers=h).json() if x["id"] == gid)["apartado_id"] is None
+    # Cada cuenta ve solo lo suyo
+    _crear_usuario("ruta_meta_sync_b")
+    otro = _login(client, "ruta_meta_sync_b")
+    assert client.post(f"/api/transacciones/{gid}/pasar-a-meta", json={"apartado_id": meta}, headers=otro).status_code == 404
+
+
 def test_inversion_sin_moneda_toma_la_que_cotiza_el_mercado(client):
     _crear_usuario("ruta_moneda_def")
     h = _login(client, "ruta_moneda_def")
@@ -968,6 +1014,7 @@ if __name__ == "__main__":
         registradas = [
             (test_inversiones_crud_y_validaciones, lambda: test_inversiones_crud_y_validaciones(client)),
             (test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar, lambda: test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar(client)),
+            (test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api, lambda: test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api(client)),
             (test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion, lambda: test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion(client)),
             (test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada, lambda: test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada(client)),
             (test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion, lambda: test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion(client)),

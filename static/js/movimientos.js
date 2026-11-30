@@ -2,7 +2,7 @@
  * static/js/movimientos.js - Formulario, categorías, tabla con filtros y edición de movimientos de caja.
  */
 
-import { abrirModalFormulario, apiFetch, avisoFormulario, cerrarModalFormulario, escapeHTML, estado, fmt, montoHTML, montoMxnHTML, formatErrorDetail, recargar, toast } from './core.js';
+import { abrirModalFormulario, apiFetch, avisoFormulario, cerrarModalFormulario, escapeHTML, estado, fmt, fmtMXN, montoHTML, montoMxnHTML, formatErrorDetail, recargar, toast } from './core.js';
 import { bloqueTarjetaPartes } from './tarjeta_partes.js';
 import { confirmar } from './confirmar.js';
 import { elegirQuitar } from './quitar_movimiento.js';
@@ -134,6 +134,18 @@ function badgesMovimiento(t) {
     return badges.join(' ');
 }
 
+/** Un gasto suelto se puede pasar a una meta; una aportación a una meta se puede devolver a gasto. Lo demás (ingresos, cuotas a meses) no. */
+function botonMeta(t) {
+    const hueco = '<span class="btn-accion-hueco" aria-hidden="true"></span>';   // reserva el lugar: los demás botones quedan alineados en todas las filas
+    if (t.tipo !== 'gasto') return hueco;
+    const icono = '<svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>';
+    if (t.apartado_id) {
+        return `<button type="button" class="btn-accion btn-a-meta" data-on-click="${escapeHTML(JSON.stringify([["devolverAGasto", t.id]]))}" title="Devolver a gasto (sacarlo de la meta)" aria-label="Devolver a gasto">${icono}</button>`;
+    }
+    if (/\(\d+\/\d+\)$/.test(t.descripcion || '')) return hueco;   // una cuota de compra a meses no aporta a una meta
+    return `<button type="button" class="btn-accion btn-a-meta" data-on-click="${escapeHTML(JSON.stringify([["abrirModalPasarAMeta", t.id]]))}" title="Pasar a una meta" aria-label="Pasar a una meta">${icono}</button>`;
+}
+
 export function renderTablaMovimientos() {
     const tbody = document.getElementById('tabla-movimientos');
     if (!tbody) return;
@@ -211,6 +223,7 @@ export function renderTablaMovimientos() {
             <td class="td-tipo">${t.tipo === 'gasto' ? 'Gasto' : 'Ingreso'}</td>
             <td class="td-monto ${t.tipo === 'gasto' ? 'text-gasto' : 'text-ingreso'}">${t.tipo === 'gasto' ? '−' : '+'}${montoMxnHTML(t.monto)}</td>
             <td class="col-acciones">
+                ${botonMeta(t)}
                 <button type="button" class="btn-accion btn-editar" data-on-click="${escapeHTML(JSON.stringify([["abrirModalEditarTransaccionPorId", t.id]]))}" title="Editar movimiento"><svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>
                 <button type="button" class="btn-accion btn-eliminar" data-on-click="${escapeHTML(JSON.stringify([["eliminarTransaccion", t.id]]))}" title="Quitar movimiento" aria-label="Quitar movimiento"><svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
             </td>
@@ -726,6 +739,113 @@ inicializarMovimientos();
 // 13. EXPOSICIÓN GLOBAL DE FUNCIONES EN WINDOW
 // =============================================================================
 
+// =============================================================================
+// PASAR UN GASTO A UNA META (y devolverlo a gasto)
+// =============================================================================
+
+function movimientoPorId(id) {
+    return (estado.cache?.transacciones && estado.cache.transacciones[id]) || (estado.cache?.listaTransacciones || []).find(item => item.id === id);
+}
+
+export async function abrirModalPasarAMeta(id) {
+    const t = movimientoPorId(id);
+    if (!t) return;
+    avisoFormulario('pasar-meta-mensaje');
+    document.getElementById('pasar-meta-id').value = t.id;
+    document.getElementById('pasar-meta-version').value = t.version ?? '';
+    document.getElementById('pasar-meta-resumen').textContent = `${t.descripcion || 'Gasto'} · ${fechaTabla(t.fecha)} · ${fmtMXN(t.monto)}`;
+    const select = document.getElementById('pasar-meta-select');
+    select.replaceChildren();
+    try {
+        const res = await apiFetch('/api/apartados');
+        const metas = res.ok ? await res.json() : [];
+        for (const m of metas) {
+            const op = document.createElement('option');
+            op.value = String(m.id);
+            op.textContent = `${m.nombre} (${fmtMXN(m.monto_actual)})`;
+            select.appendChild(op);
+        }
+        const efecto = document.getElementById('pasar-meta-efecto');
+        const actualizar = () => {
+            const m = metas.find(x => String(x.id) === select.value);
+            efecto.textContent = m
+                ? `La meta «${m.nombre}» pasará de ${fmtMXN(m.monto_actual)} a ${fmtMXN(Number(m.monto_actual) + Number(t.monto))}. Tu efectivo no cambia: ese dinero ya había salido. El movimiento deja de contar como gasto del periodo.`
+                : 'Aún no tienes metas. Crea una en Metas para poder pasarle este gasto.';
+        };
+        select.onchange = actualizar;
+        actualizar();
+        document.getElementById('pasar-meta-confirmar').disabled = metas.length === 0;
+    } catch (_) {
+        avisoFormulario('pasar-meta-mensaje', 'No se pudieron cargar tus metas. Intenta de nuevo.');
+        document.getElementById('pasar-meta-confirmar').disabled = true;
+    }
+    abrirModalFormulario('modal-pasar-a-meta', 'pasar-meta-select');
+}
+
+export function cerrarModalPasarAMeta() {
+    cerrarModalFormulario('modal-pasar-a-meta');
+    avisoFormulario('pasar-meta-mensaje');
+}
+
+export async function confirmarPasarAMeta(e) {
+    if (e) { e.preventDefault(); e.stopPropagation(); }
+    const id = document.getElementById('pasar-meta-id').value;
+    const version = document.getElementById('pasar-meta-version').value;
+    const apartado_id = Number(document.getElementById('pasar-meta-select').value);
+    if (!id || !apartado_id) return;
+    const boton = document.getElementById('pasar-meta-confirmar');
+    boton.disabled = true;
+    avisoFormulario('pasar-meta-mensaje');
+    try {
+        const res = await apiFetch(`/api/transacciones/${encodeURIComponent(id)}/pasar-a-meta`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apartado_id, version_esperada: version === '' ? null : Number(version) }),
+        });
+        if (res.ok) {
+            const datos = await res.json();
+            cerrarModalPasarAMeta();
+            toast(`${datos.mensaje} Ahora tiene ${fmtMXN(datos.nuevo_saldo)}.`, 'ok');
+            await recargar();
+        } else {
+            const err = await res.json().catch(() => ({}));
+            avisoFormulario('pasar-meta-mensaje', formatErrorDetail(err.detail, 'No se pudo pasar el gasto a la meta.'));
+        }
+    } catch (_) {
+        avisoFormulario('pasar-meta-mensaje', 'Error de red al pasar el gasto a la meta.');
+    } finally {
+        boton.disabled = false;
+    }
+}
+
+export async function devolverAGasto(id) {
+    const t = movimientoPorId(id);
+    if (!t) return;
+    const ok = await confirmar({
+        titulo: 'Devolver a gasto',
+        mensaje: `«${t.descripcion || 'Movimiento'}» (${fmtMXN(t.monto)}) dejará de ser un ahorro: la meta bajará ese importe y volverá a contar como gasto del periodo. Tu efectivo no cambia.`,
+        aceptar: 'Devolver a gasto',
+    });
+    if (!ok) return;
+    try {
+        const res = await apiFetch(`/api/transacciones/${encodeURIComponent(id)}/sacar-de-meta`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ version_esperada: t.version ?? null }),
+        });
+        if (res.ok) {
+            const datos = await res.json();
+            toast(datos.mensaje, 'ok');
+            await recargar();
+        } else {
+            const err = await res.json().catch(() => ({}));
+            toast(formatErrorDetail(err.detail, 'No se pudo devolver el movimiento a gasto.'), 'error');
+        }
+    } catch (_) {
+        toast('Error de red al devolver el movimiento a gasto.', 'error');
+    }
+}
+
 export function abrirModalEditarTransaccionPorId(id) {
     const t = (estado.cache?.transacciones && estado.cache.transacciones[id]) || (estado.cache?.listaTransacciones || []).find(item => item.id === id);
     if (!t) return;
@@ -738,6 +858,10 @@ Object.assign(window, {
     cerrarModalNuevoMovimiento,
     abrirModalEditarTransaccion,
     abrirModalEditarTransaccionPorId,
+    abrirModalPasarAMeta,
+    cerrarModalPasarAMeta,
+    confirmarPasarAMeta,
+    devolverAGasto,
     cerrarModalEditarTransaccion,
     eliminarTransaccion,
     guardarEdicionTransaccion,

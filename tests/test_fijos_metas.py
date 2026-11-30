@@ -468,6 +468,161 @@ def test_con_dos_fijos_ligados_el_mensaje_los_nombra_a_los_dos():
         raise AssertionError("debía pedir confirmación")
 
 
+# ---------------------------------------------------------------- pasar un gasto a una meta, y que el vínculo no se pierda
+
+def _cargo_de_fijo_sin_meta(conn, monto=5000.0):
+    """El caso real: un fijo que cargó ANTES de ligarse a la meta. Devuelve (id del fijo, id del cargo ya registrado como gasto fijo)."""
+    fijo = _fijo(conn, None, monto, proxima="2026-02-01")
+    materializar_recurrentes(conn, date(2026, 2, 10))
+    cargo = _filas(conn, "SELECT * FROM transacciones WHERE recurrente_id = ?", fijo)
+    assert len(cargo) == 1 and cargo[0]["apartado_id"] is None and cargo[0]["rubro"] == "fijos", [dict(c) for c in cargo]
+    return fijo, cargo[0]["id"]
+
+
+def test_un_gasto_que_debio_ser_ahorro_pasa_a_la_meta_sin_mover_el_efectivo_y_deja_de_ser_gasto():
+    from routers.movimientos import PasarAMeta, pasar_movimiento_a_meta
+    from finanzas_core import historial_por_periodos
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 100000)
+    _fijo_id, cargo = _cargo_de_fijo_sin_meta(conn, 5000.0)
+    efectivo = balance_disponible_a_fecha(conn.cursor(), "2026-02-10")
+    gastos = lambda: round(sum(p["gastos"] for p in historial_por_periodos(conn, date(2026, 2, 10))["periodos"]), 2)
+    assert gastos() == 5000.0
+
+    r = pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta), conn)
+    assert r["nuevo_saldo"] == 5000.0 and r["meta"] == "Emergencia", r
+    fila = _filas(conn, "SELECT * FROM transacciones WHERE id = ?", cargo)[0]
+    assert fila["apartado_id"] == meta and fila["rubro"] == "metas" and fila["recurrente_id"] is not None and fila["monto"] == 5000.0, dict(fila)
+    assert _guardado(conn, meta) == 5000.0 and obtener_total_apartados(conn.cursor()) == 5000.0
+    assert balance_disponible_a_fecha(conn.cursor(), "2026-02-10") == efectivo, "el dinero ya había salido: el efectivo no cambia"
+    assert gastos() == 0.0, "ya no cuenta como gasto del periodo (es ahorro)"
+    # El saldo guardado de la meta cuadra con el SQL de sus movimientos (el oráculo de esta suite)
+    assert _guardado(conn, meta) == sum(t["monto"] for t in _filas(conn, "SELECT monto FROM transacciones WHERE apartado_id = ?", meta))
+
+
+def test_pasar_a_una_meta_se_rechaza_si_no_es_un_gasto_suelto_y_no_deja_nada_a_medias():
+    from routers.movimientos import PasarAMeta, pasar_movimiento_a_meta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta, otra = _meta(conn, 100000), _meta(conn, 100000, "Viaje")
+    _fijo_id, cargo = _cargo_de_fijo_sin_meta(conn, 500.0)
+    ingreso = _filas(conn, "SELECT id FROM transacciones WHERE tipo = 'ingreso'")[0]["id"]
+    antes = [dict(f) for f in _filas(conn, "SELECT * FROM transacciones ORDER BY id")]
+
+    def rechaza(id_, req, codigo, texto):
+        try:
+            pasar_movimiento_a_meta(id_, req, conn)
+        except HTTPException as error:
+            assert error.status_code == codigo and texto in error.detail, (error.status_code, error.detail)
+        else:
+            raise AssertionError(f"debía rechazarse: {texto}")
+    rechaza(ingreso, PasarAMeta(apartado_id=meta), 400, "Solo un gasto")
+    rechaza(99999, PasarAMeta(apartado_id=meta), 404, "no encontrada")
+    rechaza(cargo, PasarAMeta(apartado_id=99999), 404, "Meta no encontrada")
+    rechaza(cargo, PasarAMeta(apartado_id=meta, version_esperada=99), 409, "cambió")
+    # Una cuota de compra a meses no aporta a una meta
+    conn.execute("UPDATE recurrentes SET total_cuotas = 3, monto_total = 150000 WHERE id = ?", (_fijo_id,))
+    conn.commit()
+    rechaza(cargo, PasarAMeta(apartado_id=meta), 400, "compra a meses")
+    conn.execute("UPDATE recurrentes SET total_cuotas = NULL, monto_total = NULL WHERE id = ?", (_fijo_id,))
+    conn.commit()
+    assert [dict(f) for f in _filas(conn, "SELECT * FROM transacciones ORDER BY id")] == antes and _guardado(conn, meta) == 0.0 and _guardado(conn, otra) == 0.0
+    # Ya hecho, no se puede pasar dos veces ni a otra meta
+    pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta), conn)
+    rechaza(cargo, PasarAMeta(apartado_id=otra), 400, "ya forma parte de una meta")
+    assert _guardado(conn, meta) == 500.0 and _guardado(conn, otra) == 0.0
+
+
+def test_sacar_de_la_meta_devuelve_el_gasto_y_solo_si_la_meta_conserva_ese_dinero():
+    from routers.apartados import MovimientoApartado, movimiento_apartado
+    from routers.movimientos import PasarAMeta, SacarDeMeta, pasar_movimiento_a_meta, sacar_movimiento_de_meta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 100000)
+    _fijo_id, cargo = _cargo_de_fijo_sin_meta(conn, 800.0)
+    original = dict(_filas(conn, "SELECT * FROM transacciones WHERE id = ?", cargo)[0])
+    pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta), conn)
+    # La meta ya no tiene todo ese dinero (retiró parte): no se puede devolver a gasto sin dejarla en negativo
+    movimiento_apartado(meta, MovimientoApartado(monto=300, accion="retirar"), conn)
+    try:
+        sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
+    except HTTPException as error:
+        assert error.status_code == 400 and "ya no tiene ese dinero" in error.detail, error.detail
+    else:
+        raise AssertionError("dejó la meta en negativo")
+    assert _guardado(conn, meta) == 500.0
+    movimiento_apartado(meta, MovimientoApartado(monto=300, accion="depositar"), conn)   # lo repone
+    sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
+    vuelto = dict(_filas(conn, "SELECT * FROM transacciones WHERE id = ?", cargo)[0])
+    assert vuelto["apartado_id"] is None and vuelto["rubro"] == "fijos" and vuelto["monto"] == original["monto"] == 800.0, vuelto
+    assert _guardado(conn, meta) == 0.0, _guardado(conn, meta)
+    # Un movimiento que no es una aportación a una meta no se puede «sacar»
+    try:
+        sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
+    except HTTPException as error:
+        assert error.status_code == 400, error.detail
+    else:
+        raise AssertionError("sacó de una meta algo que no estaba en ninguna")
+
+
+def test_ligar_un_fijo_a_una_meta_liga_tambien_su_tarjeta_y_los_demas_fijos_de_esa_tarjeta_y_al_reves():
+    from routers.presupuesto import TarjetaPresupuestoUpdate, actualizar_tarjeta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    _ingreso_fijo(conn, 20000)
+    meta = _meta(conn, 100000)
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, dia_pago) VALUES ('NU', 'wallet', 'gold', 10.0, 500000, 5)")
+    tarjeta = _filas(conn, "SELECT id FROM presupuesto_tarjetas WHERE nombre = 'NU'")[0]["id"]
+    for desc in ("NU", "NU · 2.ª quincena"):
+        conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, presupuesto_tarjeta_id, activo) "
+                     "VALUES (?, 'gasto', 500000, 'mensual', 5, '2026-03-05', 1, ?, 1)", (desc, tarjeta))
+    conn.commit()
+    ids = [f["id"] for f in _filas(conn, "SELECT id FROM recurrentes WHERE presupuesto_tarjeta_id = ? ORDER BY id", tarjeta)]
+    metas = lambda: ([f["apartado_id"] for f in _filas(conn, "SELECT apartado_id FROM recurrentes WHERE presupuesto_tarjeta_id = ? ORDER BY id", tarjeta)],
+                     _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta)[0]["apartado_id"])
+
+    # Desde Fijos: ligar UNO de los fijos de la tarjeta la liga a ella y al otro fijo
+    editar_recurrente(ids[0], RecurrenteUpdate(apartado_id=meta), conn)
+    assert metas() == ([meta, meta], meta), metas()
+    # Quitarla también se propaga
+    editar_recurrente(ids[1], RecurrenteUpdate(apartado_id=None), conn)
+    assert metas() == ([None, None], None), metas()
+    # Desde Presupuesto: ligar la tarjeta liga a sus fijos
+    actualizar_tarjeta(tarjeta, TarjetaPresupuestoUpdate(apartado_id=meta), conn)
+    assert metas() == ([meta, meta], meta), metas()
+    actualizar_tarjeta(tarjeta, TarjetaPresupuestoUpdate(apartado_id=None), conn)
+    assert metas() == ([None, None], None), metas()
+    # Un fijo sin tarjeta se liga a su meta como siempre, sin tocar nada más
+    suelto = _fijo(conn, None, 100)
+    editar_recurrente(suelto, RecurrenteUpdate(apartado_id=meta), conn)
+    assert _filas(conn, "SELECT apartado_id FROM recurrentes WHERE id = ?", suelto)[0]["apartado_id"] == meta and metas() == ([None, None], None)
+
+
+def test_la_vista_previa_de_exportar_avisa_cuando_quitaria_o_cambiaria_la_meta_de_un_fijo():
+    conn = _bd()
+    meta, otra = _meta(conn, 100000), _meta(conn, 100000, "Viaje")
+    tarjeta = _presupuesto_con_tarjeta_a_meta(conn, meta)
+    exportar_presupuesto_a_fijos_core(conn.cursor(), fecha_base=date(2026, 10, 1))
+    conn.commit()
+    # Un estado heredado: la tarjeta ya no tiene la meta que el fijo sí tiene (así quedó antes de que se mantuvieran sincronizadas)
+    conn.execute("UPDATE presupuesto_tarjetas SET apartado_id = NULL WHERE id = ?", (tarjeta,))
+    conn.commit()
+    nota = lambda: next(d for d in exportar_presupuesto_a_fijos_core(conn.cursor(), fecha_base=date(2026, 10, 1))["detalles"] if d["descripcion"] == "Ahorro casa")
+    d = nota()
+    assert d["accion"] == "actualizado" and "Quitaría su meta «Emergencia»" in d["nota"], d
+    conn.rollback()
+    conn.execute("UPDATE presupuesto_tarjetas SET apartado_id = ? WHERE id = ?", (otra, tarjeta))
+    conn.commit()
+    assert "Cambiaría su meta de «Emergencia» a «Viaje»" in nota()["nota"]
+    conn.rollback()
+    # Si coinciden no hay aviso
+    conn.execute("UPDATE presupuesto_tarjetas SET apartado_id = ? WHERE id = ?", (meta, tarjeta))
+    conn.commit()
+    assert "nota" not in nota()
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import descubrir, ejecutar

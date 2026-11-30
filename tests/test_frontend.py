@@ -1330,6 +1330,45 @@ def test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribu
         ctx.close()
 
 
+def test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base):
+    usuario, clave = _usuario_nuevo("pasarmeta")
+    ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
+    try:
+        _entrar(page, base, usuario, clave)
+        cab = "headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('jwt_token')}"
+        def api(metodo, ruta, cuerpo=None):
+            envio = "{method: '%s', %s%s}" % (metodo, cab, ", body: JSON.stringify(%s)" % cuerpo if cuerpo else "")
+            return page.evaluate("() => fetch('%s', %s).then(async r => r.status + ' ' + await r.text())" % (ruta, envio))
+        assert api("POST", "/api/transacciones", '{fecha: "2026-10-01", monto: 10000, tipo: "ingreso", categoria_id: 12, descripcion: "Fondeo"}').startswith(("200", "201"))
+        assert api("POST", "/api/transacciones", '{fecha: "2026-10-05", monto: 500, tipo: "gasto", categoria_id: 1, descripcion: "Cargo olvidado"}').startswith(("200", "201"))
+        assert api("POST", "/api/apartados", '{nombre: "Fondo", tipo: "meta", meta_monto: 100000}').startswith(("200", "201"))
+        page.reload()
+        _ir(page, "tab-movimientos")
+        fila = "#tabla-movimientos tr:has-text('Cargo olvidado')"
+        page.wait_for_selector(fila)
+        assert "Ahorro" not in page.inner_text(fila)
+
+        # Pasarlo a la meta: el diálogo explica el efecto y, al confirmar, el movimiento pasa a ser ahorro
+        page.click(f"{fila} .btn-a-meta")
+        page.wait_for_selector("#modal-pasar-a-meta:not(.hidden)")
+        assert "Fondo" in page.inner_text("#pasar-meta-select") and "Tu efectivo no cambia" in page.inner_text("#pasar-meta-efecto")
+        page.click("#pasar-meta-confirmar")
+        _esperar(page, "[...document.querySelectorAll('#tabla-movimientos tr')].some(tr => tr.textContent.includes('Cargo olvidado') && tr.textContent.includes('Ahorro'))")
+        assert '"monto_actual":500' in api("GET", "/api/apartados").replace(" ", "")
+
+        # Devolverlo a gasto: pide confirmar y la meta vuelve a su saldo
+        page.click(f"{fila} .btn-a-meta")
+        page.wait_for_selector("#modal-confirmar:not(.hidden)")
+        page.click("#btn-confirmar-aceptar")
+        _esperar(page, "![...document.querySelectorAll('#tabla-movimientos tr')].some(tr => tr.textContent.includes('Cargo olvidado') && tr.textContent.includes('Ahorro'))")
+        assert '"monto_actual":0' in api("GET", "/api/apartados").replace(" ", "")
+        # Un ingreso no ofrece pasar a una meta
+        assert page.locator("#tabla-movimientos tr:has-text('Fondeo') .btn-a-meta").count() == 0
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
 def test_fijo_quincenal_y_gasto_con_su_ingreso(navegador, base):
     usuario, clave = _usuario_nuevo("rec")
     ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
@@ -3382,6 +3421,7 @@ if __name__ == "__main__":
                 (test_menu_de_usuario_sin_eliminar_cuenta_y_rol_solo_para_admin, lambda: test_menu_de_usuario_sin_eliminar_cuenta_y_rol_solo_para_admin(navegador, base)),
                 (test_menu_usuario_teclado_y_hoja_movil, lambda: test_menu_usuario_teclado_y_hoja_movil(navegador, base)),
                 (test_inversion_nueva_aparece_en_el_portafolio, lambda: test_inversion_nueva_aparece_en_el_portafolio(navegador, base)),
+                (test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos, lambda: test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base)),
                 (test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion, lambda: test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion(navegador, base)),
                 (test_fijo_quincenal_y_gasto_con_su_ingreso, lambda: test_fijo_quincenal_y_gasto_con_su_ingreso(navegador, base)),
                 (test_las_tipografias_se_cargan_desde_este_servidor_sin_pedir_nada_a_terceros, lambda: test_las_tipografias_se_cargan_desde_este_servidor_sin_pedir_nada_a_terceros(navegador, base)),

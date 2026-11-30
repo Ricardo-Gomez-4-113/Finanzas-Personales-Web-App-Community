@@ -23,12 +23,12 @@
     <!-- Tipografías alojadas en este servidor (static/fonts): Hanken Grotesk (interfaz) + Fraunces (cifras), sin peticiones a terceros -->
     <link rel="preload" href="/static/fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="/static/css/fuentes.css?v=5fdbd530e3">
-    <link rel="stylesheet" href="/static/css/tokens.css?v=5fdbd530e3">
-    <link rel="stylesheet" href="/static/css/layout.css?v=5fdbd530e3">
-    <link rel="stylesheet" href="/static/css/componentes.css?v=5fdbd530e3">
-    <link rel="stylesheet" href="/static/css/vistas.css?v=5fdbd530e3">
-    <link rel="stylesheet" href="/static/css/tema.css?v=5fdbd530e3">
+    <link rel="stylesheet" href="/static/css/fuentes.css?v=c5b3e3217e">
+    <link rel="stylesheet" href="/static/css/tokens.css?v=c5b3e3217e">
+    <link rel="stylesheet" href="/static/css/layout.css?v=c5b3e3217e">
+    <link rel="stylesheet" href="/static/css/componentes.css?v=c5b3e3217e">
+    <link rel="stylesheet" href="/static/css/vistas.css?v=c5b3e3217e">
+    <link rel="stylesheet" href="/static/css/tema.css?v=c5b3e3217e">
     <script src="/static/vendor/chart-4.4.1.umd.js"></script>
 
 </head>
@@ -1323,6 +1323,36 @@
     </div>
 
     <!-- ============================================== -->
+    <!-- MODAL: PASAR UN GASTO A UNA META               -->
+    <!-- ============================================== -->
+    <div id="modal-pasar-a-meta" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-pasar-a-meta-titulo" data-on-click='[["cerrarModalPasarAMeta"]]' data-solo-fondo>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 id="modal-pasar-a-meta-titulo" class="s-display-flex s-align-items-center s-gap-8px">
+                    <svg class="heading-svg-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+                    <span>Pasar a una meta</span>
+                </h3>
+                <button type="button" class="btn-modal-close" data-on-click='[["cerrarModalPasarAMeta"]]' aria-label="Cerrar">&times;</button>
+            </div>
+            <form id="form-pasar-a-meta" data-on-submit='[["confirmarPasarAMeta", "$event"]]'>
+                <input type="hidden" id="pasar-meta-id">
+                <input type="hidden" id="pasar-meta-version">
+                <p class="modal-nota" id="pasar-meta-resumen"></p>
+                <div class="form-group">
+                    <label for="pasar-meta-select">Meta</label>
+                    <select id="pasar-meta-select" required></select>
+                </div>
+                <p class="modal-nota" id="pasar-meta-efecto"></p>
+                <div class="modal-actions">
+                    <button type="button" class="btn-secondary" data-on-click='[["cerrarModalPasarAMeta"]]'>Cancelar</button>
+                    <button type="submit" class="btn-primary" id="pasar-meta-confirmar"><span>Pasar a la meta</span></button>
+                </div>
+            </form>
+            <div id="pasar-meta-mensaje" class="aviso-form" role="alert"></div>
+        </div>
+    </div>
+
+    <!-- ============================================== -->
     <!-- MODAL 2: EDITAR MOVIMIENTO / TRANSACCIÓN       -->
     <!-- ============================================== -->
     <div id="modal-editar-transaccion" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-editar-transaccion-titulo" data-on-click='[["cerrarModalEditarTransaccion"]]' data-solo-fondo>
@@ -2176,7 +2206,7 @@
     </div>
 
     <!-- Script de lógica de la aplicación -->
-    <script type="module" src="/static/js/main.js?v=5fdbd530e3"></script>
+    <script type="module" src="/static/js/main.js?v=c5b3e3217e"></script>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 </body>
 </html>

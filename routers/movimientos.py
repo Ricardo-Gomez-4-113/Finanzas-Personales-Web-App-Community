@@ -33,6 +33,7 @@ from finanzas_core import (
     validar_limite_cargos_ventana,
     validar_fecha_operativa,
     obtener_total_apartados,
+    cerrar_meta_si_cumplida,
 )
 from mercado import obtener_tasas_cambio, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
 from security import (
@@ -282,6 +283,99 @@ def actualizar_transaccion(id_transaccion: int, t: TransaccionUpdate, conn: sqli
         )
     conn.commit()
     return {"mensaje": "Transacción actualizada con éxito"}
+
+class PasarAMeta(BaseModel):
+    apartado_id: int
+    version_esperada: Optional[int] = None
+
+
+class SacarDeMeta(BaseModel):
+    version_esperada: Optional[int] = None
+
+
+MSG_MOVIMIENTO_CAMBIO = "Este movimiento cambió desde que lo abriste, en otra pestaña o dispositivo. Revísalo con sus datos actuales e inténtalo de nuevo."
+
+
+def _rechazar(conn, codigo: int, detalle: str):
+    conn.rollback()
+    raise HTTPException(status_code=codigo, detail=detalle)
+
+
+@router.post("/api/transacciones/{id_transaccion}/pasar-a-meta", summary="Pasar un gasto a una meta de ahorro")
+def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.Connection = Depends(get_tenant_db)):
+    """Un gasto que debió ser ahorro (p. ej. un fijo que cargó antes de ligarse a la meta) pasa a ser una aportación a ella: el efectivo no
+    cambia (el dinero ya había salido), la meta sube ese importe y el movimiento deja de contar como gasto del periodo."""
+    conn.execute("BEGIN IMMEDIATE")
+    cursor = conn.cursor()
+    try:
+        trans = cursor.execute("SELECT * FROM transacciones WHERE id = ?", (id_transaccion,)).fetchone()
+        if not trans:
+            _rechazar(conn, 404, "Transacción no encontrada")
+        if req.version_esperada is not None and req.version_esperada != trans["version"]:
+            _rechazar(conn, 409, MSG_MOVIMIENTO_CAMBIO)
+        if trans["tipo"] != 'gasto':
+            _rechazar(conn, 400, "Solo un gasto se puede pasar a una meta.")
+        if trans["apartado_id"] is not None:
+            _rechazar(conn, 400, "Este movimiento ya forma parte de una meta.")
+        if es_cuota_msi(cursor, trans["recurrente_id"]):
+            _rechazar(conn, 400, "Esta cuota pertenece a una compra a meses; no puede pasar a una meta.")
+        meta = cursor.execute("SELECT * FROM apartados WHERE id = ?", (req.apartado_id,)).fetchone()
+        if not meta:
+            _rechazar(conn, 404, "Meta no encontrada")
+        monto_c = a_centavos(float(trans["monto"]))
+        nuevo_saldo_c = a_centavos(float(meta["monto_actual"] or 0)) + monto_c
+        cursor.execute(
+            "UPDATE transacciones SET apartado_id = ?, rubro = ?, version = version + 1 WHERE id = ? AND version = ?",
+            (req.apartado_id, clase_movimiento('gasto', req.apartado_id, trans["recurrente_id"], False), id_transaccion, trans["version"]))
+        if cursor.rowcount == 0:
+            _rechazar(conn, 409, MSG_MOVIMIENTO_CAMBIO)
+        cursor.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (nuevo_saldo_c, req.apartado_id))
+        cerrar_meta_si_cumplida(cursor, req.apartado_id, ahora_local().strftime('%Y-%m-%d'))
+        conn.commit()
+        return {"status": "ok", "meta": meta["nombre"], "nuevo_saldo": nuevo_saldo_c / 100.0,
+                "mensaje": f"El gasto pasó a la meta «{meta['nombre']}»."}
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Error inesperado al pasar el movimiento a la meta.")
+
+
+@router.post("/api/transacciones/{id_transaccion}/sacar-de-meta", summary="Devolver a gasto una aportación a una meta")
+def sacar_movimiento_de_meta(id_transaccion: int, req: SacarDeMeta, conn: sqlite3.Connection = Depends(get_tenant_db)):
+    """Lo contrario: una aportación a una meta vuelve a ser un gasto normal y la meta baja ese importe. Solo si la meta conserva ese dinero."""
+    conn.execute("BEGIN IMMEDIATE")
+    cursor = conn.cursor()
+    try:
+        trans = cursor.execute("SELECT * FROM transacciones WHERE id = ?", (id_transaccion,)).fetchone()
+        if not trans:
+            _rechazar(conn, 404, "Transacción no encontrada")
+        if req.version_esperada is not None and req.version_esperada != trans["version"]:
+            _rechazar(conn, 409, MSG_MOVIMIENTO_CAMBIO)
+        if trans["tipo"] != 'gasto' or trans["apartado_id"] is None:
+            _rechazar(conn, 400, "Solo una aportación a una meta puede volver a ser un gasto.")
+        meta = cursor.execute("SELECT * FROM apartados WHERE id = ?", (trans["apartado_id"],)).fetchone()
+        if not meta:
+            _rechazar(conn, 404, "Meta no encontrada")
+        monto_c = a_centavos(float(trans["monto"]))
+        saldo_c = a_centavos(float(meta["monto_actual"] or 0))
+        if monto_c > saldo_c:
+            _rechazar(conn, 400, "La meta ya no tiene ese dinero (retiraste parte de él), así que este movimiento no puede volver a ser un gasto.")
+        cursor.execute(
+            "UPDATE transacciones SET apartado_id = NULL, rubro = ?, version = version + 1 WHERE id = ? AND version = ?",
+            (clase_movimiento('gasto', None, trans["recurrente_id"], False), id_transaccion, trans["version"]))
+        if cursor.rowcount == 0:
+            _rechazar(conn, 409, MSG_MOVIMIENTO_CAMBIO)
+        cursor.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (saldo_c - monto_c, trans["apartado_id"]))
+        conn.commit()
+        return {"status": "ok", "meta": meta["nombre"], "nuevo_saldo": (saldo_c - monto_c) / 100.0,
+                "mensaje": f"El movimiento volvió a ser un gasto y la meta «{meta['nombre']}» bajó ese importe."}
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail="Error inesperado al sacar el movimiento de la meta.")
+
 
 @router.get("/api/resumen", summary="Resumen patrimonial consolidado del tenant")
 def obtener_resumen(moneda_base: str = Query("MXN", pattern=r"^(?i)(MXN|USD|EUR)$"), conn: sqlite3.Connection = Depends(get_tenant_db)):

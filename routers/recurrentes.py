@@ -21,6 +21,7 @@ from finanzas_core import (
     primera_fecha_quincenal,
     proxima_fecha_vigente,
     saltar_recurrente_core,
+    sincronizar_meta_de_tarjeta,
     validar_sustentabilidad_gasto_fijo,
 )
 from routers.movimientos import validar_categoria
@@ -333,6 +334,11 @@ def editar_recurrente(recurrente_id: int, req: RecurrenteUpdate, conn: sqlite3.C
     if campos:
         valores.append(recurrente_id)
         cursor.execute(f"UPDATE recurrentes SET {', '.join(campos)} WHERE id = ?", valores)
+        # Ligar (o desligar) un fijo de una meta liga igual a su tarjeta del presupuesto y a los demás fijos de esa tarjeta
+        if "apartado_id" in req.model_fields_set:
+            tarjeta_id = req.presupuesto_tarjeta_id if "presupuesto_tarjeta_id" in req.model_fields_set else fila["presupuesto_tarjeta_id"]
+            if tarjeta_id is not None:
+                sincronizar_meta_de_tarjeta(cursor, tarjeta_id, req.apartado_id)
         conn.commit()
         materializar_recurrentes(conn, ahora_local().date())
 

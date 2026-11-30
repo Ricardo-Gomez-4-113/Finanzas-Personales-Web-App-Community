@@ -772,6 +772,7 @@
 :root .btn-secondary:hover { background: var(--surface-level2); border-color: var(--gold-border); }
 
 :root .btn-editar,
+:root .btn-a-meta,
 :root .btn-eliminar {
     background: transparent;
     border: 1px solid transparent;
@@ -782,7 +783,8 @@
     color: var(--text-muted);
 }
 
-:root .btn-editar:hover { background: var(--gold-subtle); border-color: var(--gold-border); color: var(--gold-color); }
+:root .btn-editar:hover,
+:root .btn-a-meta:hover { background: var(--gold-subtle); border-color: var(--gold-border); color: var(--gold-color); }
 :root .btn-eliminar:hover { background: var(--danger-subtle); border-color: color-mix(in srgb, var(--danger-color) 35%, transparent); color: var(--danger-text); }
 :root .action-svg-icon { stroke-width: 1.8; }
 
@@ -2254,3 +2256,6 @@
 :root .app-sidebar.sidebar-collapsed .sidebar-brand { flex: none; overflow: visible; }
 :root .app-sidebar.sidebar-collapsed .finora-logo-svg { width: 26px; height: 26px; }
 :root .app-sidebar.sidebar-collapsed .btn-sidebar-collapse { width: 44px; height: 24px; }
+
+/* Movimientos: lugar reservado del botón «pasar a una meta» en las filas que no lo llevan (ingresos, cuotas a meses) */
+:root .btn-accion-hueco { display: inline-flex; flex: none; width: 28px; height: 28px; vertical-align: middle; }

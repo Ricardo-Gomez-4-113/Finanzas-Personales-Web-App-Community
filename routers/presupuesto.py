@@ -19,6 +19,7 @@ from finanzas_core import (
     calcular_fecha_inicio_exportacion,
     exportar_presupuesto_a_fijos_core,
     validar_fijos_con_ingreso_tras_exportar,
+    sincronizar_meta_de_tarjeta,
     materializar_recurrentes,
     NOMINA_PRESUPUESTO,
     ahora_local,
@@ -598,6 +599,9 @@ def actualizar_tarjeta(tarjeta_id: int, req: TarjetaPresupuestoUpdate, conn: sql
     if campos:
         valores.append(tarjeta_id)
         cursor.execute(f"UPDATE presupuesto_tarjetas SET {', '.join(campos)} WHERE id = ?", valores)
+        # La meta de la tarjeta es también la de los fijos que salen de ella (la exportación copia la de la tarjeta)
+        if "apartado_id" in req.model_fields_set:
+            sincronizar_meta_de_tarjeta(cursor, tarjeta_id, req.apartado_id, incluir_tarjeta=False)
         conn.commit()
 
     subperiodos = cfg["subdivision_config"] if cfg.get("subdivision_tipo") != 'ninguna' else []

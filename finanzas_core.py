@@ -277,6 +277,20 @@ def cerrar_meta_si_cumplida(cursor: sqlite3.Cursor, apartado_id: int, fecha: str
     return True
 
 
+def sincronizar_meta_de_tarjeta(cursor: sqlite3.Cursor, tarjeta_id: int, apartado_id: Optional[int], incluir_tarjeta: bool = True) -> int:
+    """Mantiene ligados a la MISMA meta la tarjeta del presupuesto y los gastos fijos que salen de ella. «Exportar presupuesto a Fijos» toma la meta
+    de la tarjeta: si el fijo la tenía y la tarjeta no, el siguiente cargo entraba como gasto y el fondo se quedaba corto. Una compra a meses no aporta
+    a una meta (regla de Fijos): esa tarjeta no se toca. Devuelve cuántos fijos se actualizaron."""
+    tarjeta = cursor.execute("SELECT tipo FROM presupuesto_tarjetas WHERE id = ?", (tarjeta_id,)).fetchone()
+    if tarjeta is None or (apartado_id is not None and tarjeta["tipo"] == 'msi'):
+        return 0
+    if incluir_tarjeta:
+        cursor.execute("UPDATE presupuesto_tarjetas SET apartado_id = ? WHERE id = ?", (apartado_id, tarjeta_id))
+    return cursor.execute(
+        "UPDATE recurrentes SET apartado_id = ? WHERE presupuesto_tarjeta_id = ? AND tipo = 'gasto' AND total_cuotas IS NULL",
+        (apartado_id, tarjeta_id)).rowcount
+
+
 def materializar_recurrentes(conn: sqlite3.Connection, hoy: date) -> int:
     """
     Inserta en `transacciones` las ocurrencias de recurrentes cuya fecha ya llegó.
@@ -1722,8 +1736,21 @@ def exportar_presupuesto_a_fijos_core(
             """, valores)
             creados += 1
             accion = "creado"
-        detalles.append({"descripcion": item["descripcion"], "tipo": item["tipo"], "monto": item["monto"],
-                         "frecuencia": item["frecuencia"], "accion": accion, "origen": "presupuesto"})
+        detalle = {"descripcion": item["descripcion"], "tipo": item["tipo"], "monto": item["monto"],
+                   "frecuencia": item["frecuencia"], "accion": accion, "origen": "presupuesto"}
+        if fila is not None and fila["apartado_id"] != item["apartado_id"]:
+            # La exportación copia la meta de la tarjeta al fijo: que no se pierda un vínculo sin avisar
+            def _nombre_meta(apartado):
+                f = cursor.execute("SELECT nombre FROM apartados WHERE id = ?", (apartado,)).fetchone() if apartado is not None else None
+                return f["nombre"] if f else None
+            antes, despues = _nombre_meta(fila["apartado_id"]), _nombre_meta(item["apartado_id"])
+            if antes and not despues:
+                detalle["nota"] = f"Quitaría su meta «{antes}»: liga la tarjeta a esa meta en Presupuesto para conservarla."
+            elif despues and not antes:
+                detalle["nota"] = f"Quedaría ligado a la meta «{despues}»."
+            elif antes and despues:
+                detalle["nota"] = f"Cambiaría su meta de «{antes}» a «{despues}»."
+        detalles.append(detalle)
 
     for sobrante in libres:
         cursor.execute("DELETE FROM recurrentes WHERE id = ?", (sobrante["id"],))
