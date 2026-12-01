@@ -789,7 +789,9 @@ def test_lote_que_falla_a_mitad_no_deja_cambios_a_medias(client):
 
 def test_tenant_sin_db_name_falla_cerrado():
     """Sin db_name en la sesión la dependencia debe fallar, nunca abrir la base del admin (user_1.db)."""
-    gen = security.get_tenant_db({"id": 2, "sub": "2"})
+    from types import SimpleNamespace
+    peticion = SimpleNamespace(method="GET", url=SimpleNamespace(path="/api/resumen"))   # la dependencia ahora mira el método y la ruta para decidir el bloqueo de escritura
+    gen = security.get_tenant_db(peticion, {"id": 2, "sub": "2"})
     try:
         next(gen)
     except KeyError:

@@ -34,10 +34,13 @@ from finanzas_core import (
     validar_fecha_operativa,
     obtener_total_apartados,
     cerrar_meta_si_cumplida,
+    historial_de_meta_queda_sin_negativos,
+    validar_comprometido_dentro_de_ingresos_fijos,
 )
 from mercado import obtener_tasas_cambio, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
 from security import (
-    get_tenant_db
+    get_tenant_db,
+    iniciar_escritura,
 )
 
 router = APIRouter()
@@ -109,6 +112,7 @@ def crear_transaccion(t: Transaccion, conn: sqlite3.Connection = Depends(get_ten
         try:
             validar_saldo_disponible_fecha(cursor, t.fecha, t.monto, t.tipo)
             validar_limite_cargos_ventana(cursor, t.fecha, t.monto)
+            validar_comprometido_dentro_de_ingresos_fijos(conn, ahora_local().date(), t.fecha, t.monto)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
@@ -287,6 +291,7 @@ def actualizar_transaccion(id_transaccion: int, t: TransaccionUpdate, conn: sqli
 class PasarAMeta(BaseModel):
     apartado_id: int
     version_esperada: Optional[int] = None
+    confirmar: bool = False   # sin él, un gasto que cumpliría la meta (o la rebasaría) pide confirmación antes de quitar los fijos que le aportan
 
 
 class SacarDeMeta(BaseModel):
@@ -296,7 +301,7 @@ class SacarDeMeta(BaseModel):
 MSG_MOVIMIENTO_CAMBIO = "Este movimiento cambió desde que lo abriste, en otra pestaña o dispositivo. Revísalo con sus datos actuales e inténtalo de nuevo."
 
 
-def _rechazar(conn, codigo: int, detalle: str):
+def _rechazar(conn, codigo: int, detalle):
     conn.rollback()
     raise HTTPException(status_code=codigo, detail=detalle)
 
@@ -305,7 +310,7 @@ def _rechazar(conn, codigo: int, detalle: str):
 def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.Connection = Depends(get_tenant_db)):
     """Un gasto que debió ser ahorro (p. ej. un fijo que cargó antes de ligarse a la meta) pasa a ser una aportación a ella: el efectivo no
     cambia (el dinero ya había salido), la meta sube ese importe y el movimiento deja de contar como gasto del periodo."""
-    conn.execute("BEGIN IMMEDIATE")
+    iniciar_escritura(conn)
     cursor = conn.cursor()
     try:
         trans = cursor.execute("SELECT * FROM transacciones WHERE id = ?", (id_transaccion,)).fetchone()
@@ -319,11 +324,25 @@ def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.
             _rechazar(conn, 400, "Este movimiento ya forma parte de una meta.")
         if es_cuota_msi(cursor, trans["recurrente_id"]):
             _rechazar(conn, 400, "Esta cuota pertenece a una compra a meses; no puede pasar a una meta.")
+        if trans["fecha"] > ahora_local().strftime('%Y-%m-%d'):
+            _rechazar(conn, 400, "Este movimiento tiene fecha futura: ese dinero todavía no ha salido y no puede pasar a una meta hasta su fecha.")
         meta = cursor.execute("SELECT * FROM apartados WHERE id = ?", (req.apartado_id,)).fetchone()
         if not meta:
             _rechazar(conn, 404, "Meta no encontrada")
         monto_c = a_centavos(float(trans["monto"]))
         nuevo_saldo_c = a_centavos(float(meta["monto_actual"] or 0)) + monto_c
+        fijos_que_se_quitarian = []
+        if meta["meta_monto"] is not None and nuevo_saldo_c >= a_centavos(float(meta["meta_monto"])):
+            # La meta quedaría cumplida (o rebasada): al cumplirse se quitan sus gastos fijos y deshacer no los devuelve. Se avisa y se pide confirmar.
+            fijos_que_se_quitarian = [f["descripcion"] for f in cursor.execute("SELECT descripcion FROM recurrentes WHERE apartado_id = ?", (req.apartado_id,)).fetchall()]
+            if not req.confirmar:
+                objetivo_c = a_centavos(float(meta["meta_monto"]))
+                partes = [f"Con este gasto la meta «{meta['nombre']}» quedaría en {pesos_en_mensaje(nuevo_saldo_c / 100.0)} de {pesos_en_mensaje(objetivo_c / 100.0)}"
+                          + (f" (rebasa el objetivo por {pesos_en_mensaje((nuevo_saldo_c - objetivo_c) / 100.0)})." if nuevo_saldo_c > objetivo_c else " y quedaría cumplida.")]
+                if fijos_que_se_quitarian:
+                    partes.append("Al cumplirse se quita" + ("n los gastos fijos " if len(fijos_que_se_quitarian) > 1 else " el gasto fijo ")
+                                  + ", ".join(f"«{n}»" for n in fijos_que_se_quitarian) + " que le aportaban, y si luego devuelves el movimiento a gasto no se recuperan.")
+                _rechazar(conn, 409, {"codigo": "requiere_confirmacion", "mensaje": " ".join(partes)})
         cursor.execute(
             "UPDATE transacciones SET apartado_id = ?, rubro = ?, version = version + 1 WHERE id = ? AND version = ?",
             (req.apartado_id, clase_movimiento('gasto', req.apartado_id, trans["recurrente_id"], False), id_transaccion, trans["version"]))
@@ -332,7 +351,7 @@ def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.
         cursor.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (nuevo_saldo_c, req.apartado_id))
         cerrar_meta_si_cumplida(cursor, req.apartado_id, ahora_local().strftime('%Y-%m-%d'))
         conn.commit()
-        return {"status": "ok", "meta": meta["nombre"], "nuevo_saldo": nuevo_saldo_c / 100.0,
+        return {"status": "ok", "meta": meta["nombre"], "nuevo_saldo": nuevo_saldo_c / 100.0, "fijos_quitados": fijos_que_se_quitarian,
                 "mensaje": f"El gasto pasó a la meta «{meta['nombre']}»."}
     except HTTPException:
         raise
@@ -344,7 +363,7 @@ def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.
 @router.post("/api/transacciones/{id_transaccion}/sacar-de-meta", summary="Devolver a gasto una aportación a una meta")
 def sacar_movimiento_de_meta(id_transaccion: int, req: SacarDeMeta, conn: sqlite3.Connection = Depends(get_tenant_db)):
     """Lo contrario: una aportación a una meta vuelve a ser un gasto normal y la meta baja ese importe. Solo si la meta conserva ese dinero."""
-    conn.execute("BEGIN IMMEDIATE")
+    iniciar_escritura(conn)
     cursor = conn.cursor()
     try:
         trans = cursor.execute("SELECT * FROM transacciones WHERE id = ?", (id_transaccion,)).fetchone()
@@ -359,7 +378,7 @@ def sacar_movimiento_de_meta(id_transaccion: int, req: SacarDeMeta, conn: sqlite
             _rechazar(conn, 404, "Meta no encontrada")
         monto_c = a_centavos(float(trans["monto"]))
         saldo_c = a_centavos(float(meta["monto_actual"] or 0))
-        if monto_c > saldo_c:
+        if monto_c > saldo_c or not historial_de_meta_queda_sin_negativos(cursor, trans["apartado_id"], id_transaccion):
             _rechazar(conn, 400, "La meta ya no tiene ese dinero (retiraste parte de él), así que este movimiento no puede volver a ser un gasto.")
         cursor.execute(
             "UPDATE transacciones SET apartado_id = NULL, rubro = ?, version = version + 1 WHERE id = ? AND version = ?",

@@ -175,8 +175,17 @@ class Herramientas:
             raise _ArgumentoInvalido(f"{nombre} debe ser una fecha AAAA-MM-DD.")
 
     # --- herramientas ---------------------------------------------------------------------------------------------
+    def _con_aviso_de_tasa(self, resultado):
+        """Si el tipo de cambio es el de respaldo (el mercado no respondió), las cifras convertidas son aproximadas y la persona debe saberlo."""
+        try:
+            if isinstance(resultado, dict) and self._api("/api/tipo-cambio").get("en_respaldo"):
+                resultado["aviso_tipo_de_cambio"] = "El tipo de cambio no se pudo consultar ahora: las cifras convertidas usan un valor aproximado de respaldo."
+        except Exception:   # el aviso es un extra: si no se puede saber, la herramienta responde igual
+            pass
+        return resultado
+
     def _resumen(self, moneda_base=None):
-        return self._api("/api/resumen", {"moneda_base": self._moneda(moneda_base)})
+        return self._con_aviso_de_tasa(self._api("/api/resumen", {"moneda_base": self._moneda(moneda_base)}))
 
     def _gastos_por_categoria(self, moneda_base=None):
         return self._api("/api/gastos-por-categoria", {"moneda_base": self._moneda(moneda_base)})
@@ -201,8 +210,8 @@ class Herramientas:
         params = {"moneda_base": moneda}
         if en_vivo:
             params["en_vivo"] = "true"
-        return {"posiciones": self._api("/api/inversiones", params),
-                "cuentas_con_rendimiento": self._api("/api/rendimiento", {"moneda_base": moneda})}
+        return self._con_aviso_de_tasa({"posiciones": self._api("/api/inversiones", params),
+                                        "cuentas_con_rendimiento": self._api("/api/rendimiento", {"moneda_base": moneda})})
 
     def _simular_compra(self, ticker, cantidad, tipo_activo=None):
         """La cuenta de una compra hipotética, hecha aquí y no por el modelo: precio de mercado de ahora convertido a pesos, costo, lo que
@@ -218,7 +227,8 @@ class Herramientas:
         simbolo = ticker.strip().upper()
         cotizacion = self._api(f"/api/inversiones/cotizar/{simbolo}")
         precio, moneda = float(cotizacion["precio"]), str(cotizacion["moneda"]).upper()
-        tasas = self._api("/api/tipo-cambio").get("tasas") or {}
+        cambio = self._api("/api/tipo-cambio")
+        tasas = cambio.get("tasas") or {}
         precio_mxn = convertir(precio, moneda, "MXN", float(tasas["MXN"]), float(tasas["EUR"]) if tasas.get("EUR") else None)
         periodo = self._api("/api/resumen", {"moneda_base": "MXN"}).get("periodo") or {}
         costo_c = round(round(precio_mxn * 100) * cantidad)               # centavos: lo que se muestra es lo que se suma
@@ -239,6 +249,8 @@ class Herramientas:
         if queda_c < 0:
             resultado["faltan_mxn"] = -queda_c / 100
         resultado["portafolio"] = self._pesos_tras_la_compra(simbolo, costo_c, tipo_activo)
+        if cambio.get("en_respaldo") and moneda != "MXN":
+            resultado["aviso_tipo_de_cambio"] = "El tipo de cambio no se pudo consultar ahora: el costo en pesos usa un valor aproximado de respaldo."
         return resultado
 
     def _pesos_tras_la_compra(self, simbolo, costo_c, tipo_nuevo=None):

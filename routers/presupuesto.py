@@ -20,6 +20,7 @@ from finanzas_core import (
     exportar_presupuesto_a_fijos_core,
     validar_fijos_con_ingreso_tras_exportar,
     sincronizar_meta_de_tarjeta,
+    meta_cumplida,
     materializar_recurrentes,
     NOMINA_PRESUPUESTO,
     ahora_local,
@@ -444,9 +445,13 @@ def exportar_presupuesto_a_fijos(
     return res
 
 
-def _validar_apartado(cursor: sqlite3.Cursor, apartado_id: Optional[int]) -> Optional[int]:
+def _validar_apartado(cursor: sqlite3.Cursor, apartado_id: Optional[int], actual: Optional[int] = None) -> Optional[int]:
+    """La meta debe existir y, si es una meta NUEVA para la tarjeta, no estar cumplida: el fijo de una tarjeta ligada a una meta cumplida se borraría
+    en su siguiente cargo (misma regla que en Fijos). Conservar la meta que la tarjeta ya tenía no se rechaza: así se puede seguir editando."""
     if apartado_id is not None and not cursor.execute("SELECT 1 FROM apartados WHERE id = ?", (apartado_id,)).fetchone():
         raise HTTPException(status_code=422, detail="La meta seleccionada no existe.")
+    if apartado_id is not None and apartado_id != actual and meta_cumplida(cursor, apartado_id):
+        raise HTTPException(status_code=422, detail="Esa meta ya está cumplida: una tarjeta no puede seguir aportándole.")
     return apartado_id
 
 
@@ -546,7 +551,7 @@ def actualizar_tarjeta(tarjeta_id: int, req: TarjetaPresupuestoUpdate, conn: sql
     if req.orden is not None:
         campos.append("orden = ?"); valores.append(req.orden)
     if "apartado_id" in req.model_fields_set:
-        campos.append("apartado_id = ?"); valores.append(_validar_apartado(cursor, req.apartado_id))
+        campos.append("apartado_id = ?"); valores.append(_validar_apartado(cursor, req.apartado_id, fila["apartado_id"]))
     if req.tipo is not None or req.msi_cuotas is not None:
         tipo_nuevo = req.tipo if req.tipo is not None else fila["tipo"]
         cuotas_nuevas = req.msi_cuotas if req.msi_cuotas is not None else fila["msi_cuotas"]
@@ -600,7 +605,7 @@ def actualizar_tarjeta(tarjeta_id: int, req: TarjetaPresupuestoUpdate, conn: sql
         valores.append(tarjeta_id)
         cursor.execute(f"UPDATE presupuesto_tarjetas SET {', '.join(campos)} WHERE id = ?", valores)
         # La meta de la tarjeta es también la de los fijos que salen de ella (la exportación copia la de la tarjeta)
-        if "apartado_id" in req.model_fields_set:
+        if "apartado_id" in req.model_fields_set and req.apartado_id != fila["apartado_id"]:
             sincronizar_meta_de_tarjeta(cursor, tarjeta_id, req.apartado_id, incluir_tarjeta=False)
         conn.commit()
 

@@ -286,15 +286,34 @@ def verify_admin(current_user: Dict[str, Any] = Depends(verify_token)) -> Dict[s
         )
     return current_user
 
-def get_tenant_db(current_user: Dict[str, Any] = Depends(verify_token)) -> Generator[sqlite3.Connection, None, None]:
+# Rutas que mueven dinero. Una petición que ESCRIBE en ellas abre la transacción con BEGIN IMMEDIATE desde el principio: lo que valida (saldo,
+# versión, meta cumplida) y lo que escribe quedan en el mismo bloqueo. Sin él, dos peticiones simultáneas (doble clic, dos pestañas) validaban las dos
+# contra el mismo saldo y entraban las dos: el saldo quedaba negativo o una meta guardaba dinero sin movimiento.
+PREFIJOS_QUE_ESCRIBEN_DINERO = ("/api/transacciones", "/api/apartados", "/api/recurrentes", "/api/presupuesto")
+METODOS_QUE_ESCRIBEN = ("POST", "PUT", "PATCH", "DELETE")
+
+
+def iniciar_escritura(conn: sqlite3.Connection) -> None:
+    """Abre una transacción de escritura si no hay una abierta (la dependencia `get_tenant_db` ya la abre en las rutas de dinero)."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def get_tenant_db(request: Request, current_user: Dict[str, Any] = Depends(verify_token)) -> Generator[sqlite3.Connection, None, None]:
     """
     Dependencia FastAPI que resuelve dinámicamente la conexión a la base de datos
     específica del tenant autenticado ('data/tenants/{db_name}') gestionada por el caché LRU.
     Garantiza rollback automático en caso de error y liberación adecuada.
+    En las rutas de dinero que escriben abre la transacción con BEGIN IMMEDIATE (ver PREFIJOS_QUE_ESCRIBEN_DINERO).
     """
     db_name = current_user["db_name"]
     conn = get_tenant_conn(db_name)
     try:
+        if request.method in METODOS_QUE_ESCRIBEN and request.url.path.startswith(PREFIJOS_QUE_ESCRIBEN_DINERO):
+            try:
+                iniciar_escritura(conn)
+            except sqlite3.OperationalError:
+                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="La base de datos está ocupada. Intenta de nuevo en un momento.")
         yield conn
     except Exception:
         try:

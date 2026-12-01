@@ -23,7 +23,7 @@ Diseñada desde cero para ser rápida, privada y correr de forma ultra eficiente
 ## ✨ Características y Módulos
 
 ### 1. 🛡️ Arquitectura Multi-Tenant Dinámica (DB por Usuario)
-* **Aislamiento Total de Datos (Zero-Leakage):** Cada usuario posee su propio archivo SQLite físico (`data/tenants/user_{id}.db`). No existe riesgo de filtración de datos cruzados entre usuarios.
+* **Aislamiento Total de Datos (Zero-Leakage):** Cada usuario posee su propio archivo SQLite físico (`data/tenants/user_{id}.db`): una cuenta no puede leer la base de otra. Si usas el asistente, tus mensajes y las cifras que consulta se envían a su proveedor de IA.
 * **Sin Duplicación de Código:** Una sola instancia de FastAPI y un solo Frontend SPA. El backend resuelve dinámicamente en cada petición la conexión correspondiente al tenant extrayendo el `db_name` del JWT verificado.
 * **Aprovisionamiento Automático:** Al dar de alta un usuario desde el panel de administración, el sistema crea e inicializa automáticamente su base de datos individual con todas las tablas e índices.
 
@@ -56,7 +56,7 @@ Diseñada desde cero para ser rápida, privada y correr de forma ultra eficiente
   * 📈 **Portafolio de Inversión** (Valor de mercado actual de acciones y ETFs).
   * El **Balance Disponible** (efectivo en caja) se muestra aparte y no forma parte del patrimonio.
 * **Métricas de Flujo:** Ingresos totales, gastos acumulados y rendimiento global de inversiones.
-* **Gráfica Mensual:** Comparativa visual de ingresos vs gastos mes a mes con Chart.js.
+* **Gráfica por periodo de cobro:** Compara ingresos y gastos de cada quincena, semana o mes, según tu ingreso fijo, con Chart.js.
 
 ### 5. 💳 Movimientos y 🎯 Metas de Ahorro
 * Registro rápido de ingresos y gastos con modales de edición in situ.
@@ -68,7 +68,7 @@ Diseñada desde cero para ser rápida, privada y correr de forma ultra eficiente
 
 ### 6. 📈 Inversiones & Asset Allocation en Tiempo Real
 * **Autocompletado Predictivo:** Búsqueda en vivo de tickers en Yahoo Finance (símbolo, nombre, bolsa).
-* **Soporte Multidivisa Inteligente:** Tratamiento diferenciado de activos en `USD` y `MXN` con tipos de cambio oficiales.
+* **Soporte Multidivisa Inteligente:** Pesos, dólares y euros, con tipos de cambio de referencia de Yahoo Finance (con caché; si la fuente no responde se usa el último valor bueno).
 * **Gráfica de Dona:** Visualización del peso porcentual de cada activo sobre el portafolio total.
 * **Sincronización con 1 Clic:** Actualización en lote de cotizaciones y rendimientos de mercado.
 
@@ -239,7 +239,7 @@ La versión comunitaria incluye soporte para el envío de códigos de recuperaci
 | `POST` | `/auth/login` | Público | Autenticación con credenciales, registro de auditoría y emisión de JWT |
 | `GET` | `/auth/me` | `verify_token` | Retorna los datos del usuario en sesión activa |
 | `PATCH` | `/auth/profile` | `verify_token` | Permite al usuario activo modificar su nombre de usuario o contraseña |
-| `POST` | `/auth/forgot-password` | Público | Genera y envía código de 6 dígitos por email (máximo 2 intentos por usuario en 24h) |
+| `POST` | `/auth/forgot-password` | Público | Genera y envía un código de 6 dígitos por email, válido 15 minutos (hasta 10 por cuenta en 24 h, con freno por IP) |
 | `POST` | `/auth/reset-password` | Público | Valida código y actualiza clave (máximo 2 intentos fallidos antes de cancelarlo) |
 | `DELETE` | `/auth/delete-account` | `verify_token` | Elimina la cuenta propia y su base de datos |
 
@@ -257,7 +257,7 @@ La versión comunitaria incluye soporte para el envío de códigos de recuperaci
 | Método | Endpoint | Seguridad | Descripción |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/resumen` | `verify_token` | Resumen patrimonial del tenant en la divisa base, con los periodos del ingreso fijo (`periodos`) |
-| `GET` | `/api/resumen-mensual` | `verify_token` | Agrupación de ingresos y gastos mensuales |
+| `GET` | `/api/historial-periodos` | `verify_token` | Ingresos y gastos por periodo de cobro (mes, quincena o semana) |
 | `GET` | `/api/transacciones` | `verify_token` | Listado de movimientos con categoría y origen (fijo, MSI o apartado) |
 | `POST` | `/api/transacciones` | `verify_token` | Registrar movimiento (la categoría debe existir) |
 | `PUT` | `/api/transacciones/{id}` | `verify_token` | Editar movimiento (las cuotas MSI y los ahorros de apartado no se editan aquí) |

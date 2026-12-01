@@ -28,6 +28,7 @@ os.chdir(TMP)
 sys.path.insert(0, TMP)
 os.environ.setdefault("JWT_SECRET_KEY", "k" * 48)
 os.environ["DEFAULT_ADMIN_PASSWORD"] = "AdminTest#12345"
+os.environ["FINANZAS_MODO_PRUEBA"] = "1"   # sin esto FINANZAS_HOY no tiene efecto (ahora_local solo lo respeta en modo de pruebas)
 os.environ["FINANZAS_HOY"] = "2026-11-09T10:00:00"   # reloj fijo: las fechas de las pruebas no dependen del día real
 
 import jwt  # noqa: E402
@@ -890,6 +891,23 @@ def test_simular_compra_da_el_asset_allocation_por_tipo_y_no_adivina_el_de_lo_si
     assert {f["tipo"] for f in inv["asignacion"]} == {"acciones", "bonos"}, inv
 
 
+def test_con_el_tipo_de_cambio_de_respaldo_el_asistente_lo_avisa_en_resumen_inversiones_y_simulacion(client):
+    uid, sesion = _cuenta(client, "asist_respaldo")
+    _fondear(client, sesion)
+    h = _herramientas(client, uid)
+    # Con el mercado respondiendo no hay aviso; con la tasa de respaldo sí, y solo cuando la conversión importa en la simulación
+    assert "aviso_tipo_de_cambio" not in h.ejecutar("resumen", {}) and "aviso_tipo_de_cambio" not in h.ejecutar("simular_compra", {"ticker": "VOO", "cantidad": 1})
+    original = _inversiones.tasas_en_respaldo
+    _inversiones.tasas_en_respaldo = lambda: True
+    try:
+        assert "aproximado" in h.ejecutar("resumen", {})["aviso_tipo_de_cambio"]
+        assert "aproximado" in h.ejecutar("inversiones", {})["aviso_tipo_de_cambio"]
+        assert "aproximado" in h.ejecutar("simular_compra", {"ticker": "VOO", "cantidad": 1})["aviso_tipo_de_cambio"], "un valor en dólares se convierte con la tasa"
+        assert "aviso_tipo_de_cambio" not in h.ejecutar("simular_compra", {"ticker": "VUAAN.MX", "cantidad": 1}), "un valor en pesos no usa la tasa"
+    finally:
+        _inversiones.tasas_en_respaldo = original
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -905,6 +923,7 @@ if __name__ == "__main__":
             (test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza, lambda: test_simular_compra_rechaza_lo_que_no_es_un_ticker_ni_una_cantidad_y_dice_cuando_no_cotiza(client)),
             (test_el_texto_del_asistente_sale_sin_formato_markdown, lambda: test_el_texto_del_asistente_sale_sin_formato_markdown(client)),
             (test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues, lambda: test_simular_compra_da_los_pesos_del_portafolio_antes_y_despues(client)),
+            (test_con_el_tipo_de_cambio_de_respaldo_el_asistente_lo_avisa_en_resumen_inversiones_y_simulacion, lambda: test_con_el_tipo_de_cambio_de_respaldo_el_asistente_lo_avisa_en_resumen_inversiones_y_simulacion(client)),
             (test_simular_compra_da_el_asset_allocation_por_tipo_y_no_adivina_el_de_lo_sin_clasificar, lambda: test_simular_compra_da_el_asset_allocation_por_tipo_y_no_adivina_el_de_lo_sin_clasificar(client)),
             (test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente, lambda: test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente(client)),
             (test_acotar_recorta_listas_y_textos_largos, lambda: test_acotar_recorta_listas_y_textos_largos()),

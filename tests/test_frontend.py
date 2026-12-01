@@ -857,6 +857,30 @@ def test_cinta_periodos_pinta_libre_y_selecciona(navegador, base):
         ctx.close()
 
 
+def test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(navegador, base):
+    """La tarjeta del periodo cuadra a la vista: fijos, compras a meses, otros gastos, ahorro en metas y libre suman el ingreso. Y un periodo con ingresos
+    registrados a mano pero sin ingreso fijo ya no dice «sin ingresos» ni muestra $0 de ingreso."""
+    ctx, page, errores = _flujo_escenario(navegador, base)
+    try:
+        page.wait_for_selector("#periodo-libre:not(:empty)")
+        r = page.evaluate("""async () => {
+            const { renderCintaPeriodos } = await import('/static/js/cinta_periodos.js');
+            const raiz = document.createElement('div');
+            document.body.appendChild(raiz);
+            renderCintaPeriodos(raiz, [{ inicio: '2026-10-15', fin: '2026-10-30', en_curso: true,
+                totales: { ingresos: 0, fijos: 299, msi: 0, libre: 6601, saldo_al_cierre: 6601, saldo_inicial: 0,
+                           desglose: { ingresos: 14000, fijos: 299, msi: 0, normales: 100, metas: 7000, libre: 6601 } } }]);
+            const b = raiz.querySelector('.cinta-periodo');
+            return { sinIngreso: !!b.querySelector('.cinta-periodo-sin-ingreso'), ingreso: b.querySelector('.cinta-periodo-ingreso').textContent,
+                     segmentos: [...b.querySelectorAll('.cinta-seg')].map(s => s.className.split(' ').find(c => c.startsWith('cinta-seg-')).replace('cinta-seg-', '')) };
+        }""")
+        assert not r["sinIngreso"] and r["ingreso"].strip() == "Ingreso $14,000.00", r
+        assert r["segmentos"] == ["fijos", "msi", "normales", "metas", "libre"], r
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
 def test_inicio_cinta_muestra_el_flujo_de_cada_periodo_y_el_hero_el_efectivo(navegador, base):
     ctx, page, errores = _flujo_escenario(navegador, base)
     try:
@@ -1364,6 +1388,23 @@ def test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navega
         assert '"monto_actual":0' in api("GET", "/api/apartados").replace(" ", "")
         # Un ingreso no ofrece pasar a una meta
         assert page.locator("#tabla-movimientos tr:has-text('Fondeo') .btn-a-meta").count() == 0
+
+        # Un gasto que rebasaría el objetivo de la meta avisa primero (con lo que pasaría) y solo se pasa al confirmar con el mismo botón
+        assert api("POST", "/api/transacciones", '{fecha: "2026-10-06", monto: 400, tipo: "gasto", categoria_id: 1, descripcion: "Cargo grande"}').startswith(("200", "201"))
+        assert api("POST", "/api/apartados", '{nombre: "Chica", tipo: "meta", meta_monto: 100}').startswith(("200", "201"))
+        page.reload()
+        _ir(page, "tab-movimientos")
+        grande = "#tabla-movimientos tr:has-text('Cargo grande')"
+        page.wait_for_selector(grande)
+        page.click(f"{grande} .btn-a-meta")
+        page.wait_for_selector("#modal-pasar-a-meta:not(.hidden)")
+        page.select_option("#pasar-meta-select", label=page.locator("#pasar-meta-select option:has-text('Chica')").inner_text())
+        page.click("#pasar-meta-confirmar")
+        _esperar(page, "document.getElementById('pasar-meta-mensaje').textContent.includes('rebasa el objetivo')")
+        assert "Pasar de todos modos" in page.inner_text("#pasar-meta-confirmar") and not page.locator("#modal-pasar-a-meta.hidden").count()
+        assert "Ahorro" not in page.inner_text(grande), "sin confirmar no se pasó"
+        page.click("#pasar-meta-confirmar")
+        _esperar(page, "[...document.querySelectorAll('#tabla-movimientos tr')].some(tr => tr.textContent.includes('Cargo grande') && tr.textContent.includes('Ahorro'))")
         assert not errores, errores
     finally:
         ctx.close()
@@ -1784,7 +1825,7 @@ def test_resumen_leyenda_hero_plano_y_dona_del_ancho_de_una_columna(navegador, b
     ctx, page, errores = _flujo_escenario(navegador, base)
     try:
         page.wait_for_selector("#cinta-periodos .cinta-periodo")
-        assert page.locator("#cinta-leyenda, .cinta-leyenda li").count() == 3, "la leyenda de la cinta debe tener tres elementos"
+        assert page.locator("#cinta-leyenda, .cinta-leyenda li").count() == 5, "la leyenda de la cinta: fijos, compras a meses, otros gastos, ahorro en metas y libre"
         fondo = page.evaluate("getComputedStyle(document.getElementById('periodo-hero')).backgroundImage")
         assert fondo == "none", f"el hero aún tiene degradado: {fondo[:60]}"
         ancho = page.evaluate("document.querySelector('.dashboard-grid > .panel:only-child')?.getBoundingClientRect().width || 0")
@@ -2082,6 +2123,31 @@ def test_el_panel_de_avisos_cabe_en_el_celular_y_se_va_con_la_sesion(navegador, 
                 pass   # la página está cambiando de documento
             assert time.time() < limite, "la campana debía quedar limpia o la página salir de la app"
             page.wait_for_timeout(100)
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
+def test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion(navegador, base):
+    """Un precio en dólares dice «US$» y uno en pesos «$», sin sufijo: antes un valor en dólares se veía «$450.12 USD» y, con la vista en dólares,
+    uno en pesos «US$65.20 MXN» (el símbolo era el de la vista y el sufijo el de la posición)."""
+    usuario, clave = _usuario_nuevo("invmon")
+    ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
+    try:
+        _entrar(page, base, usuario, clave)
+        cab = "headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('jwt_token')}"
+        for cuerpo in ('{ticker: "AAA", cantidad: 2, precio_promedio: 450.12, precio_actual: 480.5, moneda: "USD"}', '{ticker: "BBB", cantidad: 3, precio_promedio: 60, precio_actual: 65.2, moneda: "MXN"}'):
+            r = page.evaluate("() => fetch('/api/inversiones', {method: 'POST', %s, body: JSON.stringify(%s)}).then(r => r.status)" % (cab, cuerpo))
+            assert r == 201, r
+        page.reload()
+        _ir(page, "tab-inversiones")
+        usd, mxn = "#tabla-inversiones tr:has-text('AAA')", "#tabla-inversiones tr:has-text('BBB')"
+        page.wait_for_selector(usd)
+        celdas = lambda fila: [c.strip() for c in page.locator(f"{fila} td").all_inner_texts()]
+        a, b = celdas(usd), celdas(mxn)
+        assert "US$450.12" in a[3] and "US$480.50" in a[4] and not any(s in a[3] + a[4] for s in ("USD", "MXN")), a
+        assert "$60.00" in b[3] and "$65.20" in b[4] and "US$" not in b[3] + b[4] and not any(s in b[3] + b[4] for s in ("USD", "MXN")), b
+        assert "(US$961.00)" in a[5].replace("\n", " "), a[5]   # valor en su propia moneda, junto al valor en la moneda de la vista
         assert not errores, errores
     finally:
         ctx.close()
@@ -3421,6 +3487,8 @@ if __name__ == "__main__":
                 (test_menu_de_usuario_sin_eliminar_cuenta_y_rol_solo_para_admin, lambda: test_menu_de_usuario_sin_eliminar_cuenta_y_rol_solo_para_admin(navegador, base)),
                 (test_menu_usuario_teclado_y_hoja_movil, lambda: test_menu_usuario_teclado_y_hoja_movil(navegador, base)),
                 (test_inversion_nueva_aparece_en_el_portafolio, lambda: test_inversion_nueva_aparece_en_el_portafolio(navegador, base)),
+                (test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo, lambda: test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(navegador, base)),
+                (test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion, lambda: test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion(navegador, base)),
                 (test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos, lambda: test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base)),
                 (test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion, lambda: test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion(navegador, base)),
                 (test_fijo_quincenal_y_gasto_con_su_ingreso, lambda: test_fijo_quincenal_y_gasto_con_su_ingreso(navegador, base)),

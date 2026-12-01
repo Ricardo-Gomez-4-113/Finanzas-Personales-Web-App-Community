@@ -298,6 +298,76 @@ def test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_
     assert client.post(f"/api/transacciones/{gid}/pasar-a-meta", json={"apartado_id": meta}, headers=otro).status_code == 404
 
 
+def test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimiento(client):
+    """Doble clic o dos pestañas, contra un servidor uvicorn real (el TestClient atiende de una en una y no reproduce la carrera): ocho gastos de $600 a la
+    vez sobre $1,000, con una pausa entre validar y escribir para ensanchar la ventana, y un depósito a una meta contra un gasto por el mismo dinero."""
+    import socket
+    import threading
+    import time as _t
+    from datetime import date
+    import httpx
+    import uvicorn
+    import routers.apartados as rapart
+    import routers.movimientos as rmov
+    from main import app
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        puerto = s.getsockname()[1]
+    servidor = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=puerto, log_level="error"))
+    hilo_servidor = threading.Thread(target=servidor.run, daemon=True)
+    hilo_servidor.start()
+    while not servidor.started:
+        _t.sleep(0.05)
+    base = f"http://127.0.0.1:{puerto}"
+    originales = (rmov.validar_limite_cargos_ventana, rapart.validar_deposito_no_sobregira_despues)
+
+    def con_pausa(original):
+        def lenta(*a, **k):
+            resultado = original(*a, **k)
+            _t.sleep(0.15)   # tras la ÚLTIMA validación y antes de escribir: ahí se colaban las otras peticiones
+            return resultado
+        return lenta
+
+    def rafaga(hacer, n):
+        resultados, barrera = [], threading.Barrier(n)
+        def trabajo(i):
+            barrera.wait()
+            resultados.append(hacer(i))
+        hilos = [threading.Thread(target=trabajo, args=(i,)) for i in range(n)]
+        [x.start() for x in hilos]
+        [x.join() for x in hilos]
+        return resultados
+
+    try:
+        hoy = date.today().isoformat()
+        _crear_usuario("ruta_simultaneo")
+        h = _login(client, "ruta_simultaneo")
+        cat_in = next(c["id"] for c in client.get("/api/categorias", headers=h).json() if c["tipo"] == "ingreso")
+        cat_ga = next(c["id"] for c in client.get("/api/categorias", headers=h).json() if c["tipo"] == "gasto")
+        assert client.post("/api/transacciones", json={"fecha": hoy, "monto": 1000, "tipo": "ingreso", "categoria_id": cat_in, "descripcion": "Fondeo"}, headers=h).status_code in (200, 201)
+        rmov.validar_limite_cargos_ventana = con_pausa(originales[0])
+        rapart.validar_deposito_no_sobregira_despues = con_pausa(originales[1])
+        codigos = rafaga(lambda i: httpx.post(base + "/api/transacciones", json={"fecha": hoy, "monto": 600, "tipo": "gasto", "categoria_id": cat_ga, "descripcion": f"g{i}"}, headers=h, timeout=60).status_code, 8)
+        gastado = sum(x["monto"] for x in client.get("/api/transacciones", headers=h).json() if x["tipo"] == "gasto")
+        assert gastado <= 1000 and sorted(codigos).count(200) == 1, f"se gastó {gastado} con 1000: {sorted(codigos)}"
+
+        _crear_usuario("ruta_simultaneo_b")
+        hb = _login(client, "ruta_simultaneo_b")
+        assert client.post("/api/transacciones", json={"fecha": hoy, "monto": 1000, "tipo": "ingreso", "categoria_id": cat_in, "descripcion": "Fondeo"}, headers=hb).status_code in (200, 201)
+        meta = client.post("/api/apartados", json={"nombre": "m", "tipo": "libre"}, headers=hb).json()["id"]
+        pares = rafaga(lambda i: (httpx.post(base + f"/api/apartados/{meta}/movimiento", json={"monto": 700, "accion": "depositar"}, headers=hb, timeout=60).status_code if i == 0 else
+                                 httpx.post(base + "/api/transacciones", json={"fecha": hoy, "monto": 700, "tipo": "gasto", "categoria_id": cat_ga, "descripcion": "g"}, headers=hb, timeout=60).status_code), 2)
+        movs = client.get("/api/transacciones", headers=hb).json()
+        assert sum(x["monto"] for x in movs if x["tipo"] == "gasto") <= sum(x["monto"] for x in movs if x["tipo"] == "ingreso"), pares
+        saldo_meta = next(a for a in client.get("/api/apartados", headers=hb).json() if a["id"] == meta)["monto_actual"]
+        assert saldo_meta == sum(x["monto"] for x in movs if x["apartado_id"] == meta and x["tipo"] == "gasto"), "la meta guarda lo que sus movimientos respaldan"
+    finally:
+        rmov.validar_limite_cargos_ventana, rapart.validar_deposito_no_sobregira_despues = originales
+        servidor.should_exit = True
+        hilo_servidor.join(timeout=10)
+
+
 def test_inversion_sin_moneda_toma_la_que_cotiza_el_mercado(client):
     _crear_usuario("ruta_moneda_def")
     h = _login(client, "ruta_moneda_def")
@@ -472,11 +542,13 @@ def test_tarjeta_del_presupuesto_se_vincula_a_su_meta_por_id(client):
 
 
 def test_recurrentes_listar_editar_saltar_y_borrar(client):
+    from datetime import date
+    hoy = date.today().isoformat()   # relativo a hoy: una compra a 3 meses fechada en el pasado ya habría terminado
     _crear_usuario("ruta_rec")
     h = _login(client, "ruta_rec")
-    ingreso = client.post("/api/recurrentes", json={"descripcion": "Sueldo", "tipo": "ingreso", "monto": 10000, "frecuencia": "quincenal", "fecha_inicio": "2026-10-01", "categoria_id": 12}, headers=h).json()["id"]
-    gasto = client.post("/api/recurrentes", json={"descripcion": "Gym", "tipo": "gasto", "monto": 500, "frecuencia": "mensual", "fecha_inicio": "2026-10-01", "categoria_id": 7}, headers=h).json()["id"]
-    msi = client.post("/api/recurrentes", json={"descripcion": "Tele", "tipo": "gasto", "monto_total": 1200, "meses": 3, "frecuencia": "mensual", "fecha_inicio": "2026-10-01"}, headers=h)
+    ingreso = client.post("/api/recurrentes", json={"descripcion": "Sueldo", "tipo": "ingreso", "monto": 10000, "frecuencia": "quincenal", "fecha_inicio": hoy, "categoria_id": 12}, headers=h).json()["id"]
+    gasto = client.post("/api/recurrentes", json={"descripcion": "Gym", "tipo": "gasto", "monto": 500, "frecuencia": "mensual", "fecha_inicio": hoy, "categoria_id": 7}, headers=h).json()["id"]
+    msi = client.post("/api/recurrentes", json={"descripcion": "Tele", "tipo": "gasto", "monto_total": 1200, "meses": 3, "frecuencia": "mensual", "fecha_inicio": hoy}, headers=h)
     assert msi.status_code in (200, 201), msi.text
     msi = msi.json()["id"]
     assert client.get("/api/recurrentes", headers=h).status_code == 200
@@ -845,38 +917,48 @@ def test_edicion_sin_version_conserva_la_ultima_escritura(client):
     assert final["monto"] == 175, final
 
 
-def test_escritura_concurrente_entre_la_lectura_y_el_guardado_da_409(client):
-    """Otra conexión cambia el movimiento justo después de leerlo: el UPDATE no pisa y responde 409 (cláusula AND version = ?)."""
+def test_otra_conexion_espera_el_bloqueo_de_la_peticion_y_una_version_vieja_da_409(client):
+    """Una petición que escribe dinero toma el bloqueo de escritura desde el principio: otra conexión no puede colarse entre su lectura y su guardado
+    (antes lo hacía y el UPDATE ... AND version = ? respondía 409). Y una pestaña con la versión vieja del movimiento sigue recibiendo 409."""
     import database
     import routers.movimientos as rmovimientos
 
-    usuario = _crear_usuario("ruta_carrera")
-    h = _login(client, "ruta_carrera")
-    assert client.post("/api/transacciones", json={"fecha": "2026-10-03", "monto": 500, "tipo": "ingreso", "categoria_id": 12, "descripcion": "ingreso-carrera"}, headers=h).status_code in (200, 201)
-    mov = next(t for t in client.get("/api/transacciones", headers=h).json() if t["descripcion"] == "ingreso-carrera")
+    usuario = _crear_usuario("ruta_bloqueo")
+    h = _login(client, "ruta_bloqueo")
+    assert client.post("/api/transacciones", json={"fecha": "2026-10-03", "monto": 500, "tipo": "ingreso", "categoria_id": 12, "descripcion": "ingreso-bloqueo"}, headers=h).status_code in (200, 201)
+    mov = next(t for t in client.get("/api/transacciones", headers=h).json() if t["descripcion"] == "ingreso-bloqueo")
 
-    # validar_edicion_transaccion se llama entre la lectura de la versión y el UPDATE, solo en ingresos
+    # Durante la petición, otra conexión intenta escribir: espera el bloqueo (con un tiempo corto se rinde) y la edición se guarda sin 409
+    intentos = []
     original = rmovimientos.validar_edicion_transaccion
 
-    def otra_conexion_guarda_antes(*args, **kwargs):
+    def otra_conexion_intenta_colarse(*args, **kwargs):
         resultado = original(*args, **kwargs)
-        conexion = sqlite3.connect(database.get_tenant_path_by_id(usuario["id"]))
+        conexion = sqlite3.connect(database.get_tenant_path_by_id(usuario["id"]), timeout=0.2)
         try:
             conexion.execute("UPDATE transacciones SET version = version + 1 WHERE id = ?", (mov["id"],))
             conexion.commit()
+            intentos.append("se coló")
+        except sqlite3.OperationalError:
+            intentos.append("esperó")
         finally:
             conexion.close()
         return resultado
 
-    rmovimientos.validar_edicion_transaccion = otra_conexion_guarda_antes
+    rmovimientos.validar_edicion_transaccion = otra_conexion_intenta_colarse
     try:
-        r = client.put(f"/api/transacciones/{mov['id']}", json={"descripcion": "guardado-tardio", "version_esperada": mov["version"]}, headers=h)
+        r = client.put(f"/api/transacciones/{mov['id']}", json={"descripcion": "guardado-con-bloqueo", "version_esperada": mov["version"]}, headers=h)
     finally:
         rmovimientos.validar_edicion_transaccion = original
-    assert r.status_code == 409, r.text
+    assert intentos == ["esperó"], intentos
+    assert r.status_code == 200, r.text
     tras = next(t for t in client.get("/api/transacciones", headers=h).json() if t["id"] == mov["id"])
-    assert tras["descripcion"] == "ingreso-carrera", tras
-    assert tras["version"] == mov["version"] + 1, tras
+    assert tras["descripcion"] == "guardado-con-bloqueo" and tras["version"] == mov["version"] + 1, tras
+
+    # Una pestaña con la versión vieja (otra guardó antes): 409 y no pisa
+    r = client.put(f"/api/transacciones/{mov['id']}", json={"descripcion": "pestaña-vieja", "version_esperada": mov["version"]}, headers=h)
+    assert r.status_code == 409, r.text
+    assert next(t for t in client.get("/api/transacciones", headers=h).json() if t["id"] == mov["id"])["descripcion"] == "guardado-con-bloqueo"
 
 
 def test_moneda_base_eur_convierte_gastos_y_excel(client):
@@ -1015,6 +1097,7 @@ if __name__ == "__main__":
             (test_inversiones_crud_y_validaciones, lambda: test_inversiones_crud_y_validaciones(client)),
             (test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar, lambda: test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar(client)),
             (test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api, lambda: test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api(client)),
+            (test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimiento, lambda: test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimiento(client)),
             (test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion, lambda: test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion(client)),
             (test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada, lambda: test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada(client)),
             (test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion, lambda: test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion(client)),
@@ -1046,7 +1129,7 @@ if __name__ == "__main__":
             (test_vaciar_todo_con_un_deposito_y_un_retiro_de_la_misma_meta, lambda: test_vaciar_todo_con_un_deposito_y_un_retiro_de_la_misma_meta(client)),
             (test_dos_pestanas_editan_el_mismo_movimiento_y_la_segunda_recibe_409, lambda: test_dos_pestanas_editan_el_mismo_movimiento_y_la_segunda_recibe_409(client)),
             (test_edicion_sin_version_conserva_la_ultima_escritura, lambda: test_edicion_sin_version_conserva_la_ultima_escritura(client)),
-            (test_escritura_concurrente_entre_la_lectura_y_el_guardado_da_409, lambda: test_escritura_concurrente_entre_la_lectura_y_el_guardado_da_409(client)),
+            (test_otra_conexion_espera_el_bloqueo_de_la_peticion_y_una_version_vieja_da_409, lambda: test_otra_conexion_espera_el_bloqueo_de_la_peticion_y_una_version_vieja_da_409(client)),
             (test_moneda_base_eur_convierte_gastos_y_excel, lambda: test_moneda_base_eur_convierte_gastos_y_excel(client)),
             (test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur, lambda: test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur(client)),
             (test_excel_guarda_como_texto_lo_que_escribe_el_usuario, lambda: test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client)),

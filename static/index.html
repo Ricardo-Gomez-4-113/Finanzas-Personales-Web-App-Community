@@ -23,12 +23,12 @@
     <!-- Tipografías alojadas en este servidor (static/fonts): Hanken Grotesk (interfaz) + Fraunces (cifras), sin peticiones a terceros -->
     <link rel="preload" href="/static/fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="/static/css/fuentes.css?v=c5b3e3217e">
-    <link rel="stylesheet" href="/static/css/tokens.css?v=c5b3e3217e">
-    <link rel="stylesheet" href="/static/css/layout.css?v=c5b3e3217e">
-    <link rel="stylesheet" href="/static/css/componentes.css?v=c5b3e3217e">
-    <link rel="stylesheet" href="/static/css/vistas.css?v=c5b3e3217e">
-    <link rel="stylesheet" href="/static/css/tema.css?v=c5b3e3217e">
+    <link rel="stylesheet" href="/static/css/fuentes.css?v=ce056380fc">
+    <link rel="stylesheet" href="/static/css/tokens.css?v=ce056380fc">
+    <link rel="stylesheet" href="/static/css/layout.css?v=ce056380fc">
+    <link rel="stylesheet" href="/static/css/componentes.css?v=ce056380fc">
+    <link rel="stylesheet" href="/static/css/vistas.css?v=ce056380fc">
+    <link rel="stylesheet" href="/static/css/tema.css?v=ce056380fc">
     <script src="/static/vendor/chart-4.4.1.umd.js"></script>
 
 </head>
@@ -368,6 +368,8 @@
                 <ul class="cinta-leyenda" aria-label="Qué representa cada color de la barra">
                     <li><span class="cinta-seg cinta-seg-fijos" aria-hidden="true"></span>Fijos</li>
                     <li><span class="cinta-seg cinta-seg-msi" aria-hidden="true"></span>Compras a meses</li>
+                    <li><span class="cinta-seg cinta-seg-normales" aria-hidden="true"></span>Otros gastos</li>
+                    <li><span class="cinta-seg cinta-seg-metas" aria-hidden="true"></span>Ahorro en metas</li>
                     <li><span class="cinta-seg cinta-seg-libre" aria-hidden="true"></span>Libre</li>
                 </ul>
                 <div id="cinta-periodos"></div>
@@ -689,7 +691,7 @@
                                         <option value="">-- Ninguno (gasto común) --</option>
                                     </select>
                                 </div>
-                                <p class="modal-nota">Si seleccionas una meta, cada vez que venza el cargo se abonará automáticamente al saldo de tu apartado.</p>
+                                <p class="modal-nota">Si eliges una meta, cada vez que venza el cargo se abona a ella, siempre que ese día tengas saldo. Al cumplirse la meta, el cargo se quita solo.</p>
                                 </div>
                                 <div class="modal-actions">
                                     <button type="button" class="btn-secondary" data-on-click='[["cerrarModalNuevoFijo"]]'>Cancelar</button>
@@ -1023,7 +1025,7 @@
                 <div class="calc-rf-card">
                     <!-- Presets de Mercado -->
                     <div class="calc-presets-bar">
-                        <span class="calc-presets-label">Tasas de referencia</span>
+                        <span class="calc-presets-label">Tasas de ejemplo (revisa la vigente)</span>
                         <div class="calc-chips-wrap">
                             <button type="button" class="calc-chip" data-tasa="10.50" data-base="365">CETES 28d (10.50%)</button>
                             <button type="button" class="calc-chip" data-tasa="11.00" data-base="365">Pagaré bancario (11.00%)</button>
@@ -1580,7 +1582,7 @@
             <!-- Eliminar cuenta: solo para usuarios estándar que editan su propio perfil -->
             <details id="danger-zone-eliminar-cuenta" class="danger-zone-box hidden">
                 <summary class="danger-zone-resumen">Eliminar cuenta</summary>
-                <p class="modal-nota">Se borrarán de forma permanente tu acceso, tus movimientos, apartados e inversiones. No se puede deshacer.</p>
+                <p class="modal-nota">Se borran tu acceso y tu archivo de datos (movimientos, apartados e inversiones). No se puede deshacer. Las copias de respaldo del servidor se eliminan solas con el tiempo.</p>
                 <div class="form-group">
                     <label for="eliminar-cuenta-confirmar">Escribe tu nombre de usuario para confirmar</label>
                     <input type="text" id="eliminar-cuenta-confirmar" autocomplete="off" data-on-input='[["actualizarConfirmacionEliminarCuenta"]]'>
@@ -2206,7 +2208,7 @@
     </div>
 
     <!-- Script de lógica de la aplicación -->
-    <script type="module" src="/static/js/main.js?v=c5b3e3217e"></script>
+    <script type="module" src="/static/js/main.js?v=ce056380fc"></script>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 </body>
 </html>

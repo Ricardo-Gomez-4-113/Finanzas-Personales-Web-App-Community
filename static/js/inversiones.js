@@ -104,7 +104,7 @@ export async function cargarInversiones() {
                     const claseBadgeMoneda = pos.moneda === 'USD' ? 'badge-peso--usd' : 'badge-peso--otra';
 
                     const subOrig = (pos.moneda !== estado.monedaGlobal)
-                        ? `<br><small class="texto-tenue texto-xs">(${montoHTML(pos.valor_actual_orig)} ${pos.moneda})</small>`
+                        ? `<br><small class="texto-tenue texto-xs">(${montoHTML(pos.valor_actual_orig, pos.moneda)})</small>`
                         : '';
 
                     estado.cache.inversiones[pos.id] = pos;
@@ -112,8 +112,8 @@ export async function cargarInversiones() {
                         <td><strong>${escapeHTML(pos.ticker)}</strong><br><small class="texto-tenue texto-xs">${escapeHTML(ETIQUETA_TIPO[pos.tipo_activo] || 'Sin clasificar')}</small></td>
                         <td><span class="badge-peso ${claseBadgeMoneda}">${escapeHTML(pos.moneda)}</span></td>
                         <td>${escapeHTML(String(pos.cantidad))}</td>
-                        <td>${montoHTML(pos.precio_promedio)} <small class="texto-tenue">${escapeHTML(pos.moneda)}</small></td>
-                        <td>${montoHTML(pos.precio_actual)} <small class="texto-tenue">${escapeHTML(pos.moneda)}</small></td>
+                        <td>${montoHTML(pos.precio_promedio, pos.moneda)}</td>
+                        <td>${montoHTML(pos.precio_actual, pos.moneda)}</td>
                         <td><strong>${montoHTML(pos.valor_actual)}</strong> ${subOrig}</td>
                         <td class="${clasePnl}">${signoPosMonto}${montoHTML(Math.abs(pos.pnl))} (${signoPos}${pos.pnl_porcentaje.toFixed(2)}%)</td>
                         <td><span class="badge-peso">${pos.peso_porcentaje.toFixed(1)}%</span></td>

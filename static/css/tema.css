@@ -536,6 +536,8 @@
 :root .cinta-seg { display: block; flex: none; height: 100%; }
 :root .cinta-seg-fijos { background: var(--cyan-color); }
 :root .cinta-seg-msi { background: var(--warning-color); }
+:root .cinta-seg-normales { background: var(--text-muted); }
+:root .cinta-seg-metas { background: var(--gold-color); }
 :root .cinta-seg-libre { background: var(--success-color); }
 
 :root .cinta-periodo-arrastre {

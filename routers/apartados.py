@@ -11,7 +11,8 @@ from finanzas_core import (
     ahora_local, avisar, balance_disponible_a_fecha, validar_deposito_no_sobregira_despues, cerrar_meta_si_cumplida, clase_movimiento, nombre_en_aviso, pesos_en_mensaje,
 )
 from security import (
-    get_tenant_db
+    get_tenant_db,
+    iniciar_escritura,
 )
 
 router = APIRouter()
@@ -103,7 +104,7 @@ def eliminar_apartado(
         cursor.execute(
             'INSERT INTO transacciones (fecha, monto, tipo, categoria_id, descripcion, apartado_id, rubro) VALUES (?, ?, ?, ?, ?, ?, ?)',
             (ahora_local().strftime('%Y-%m-%d'), a_centavos(saldo_actual), 'ingreso', categoria_ingreso["id"],
-             f"Dinero de la meta «{apartado['nombre']}» (eliminada)", None, clase_movimiento('ingreso', None, None, False))
+             f"Dinero de la meta «{apartado['nombre']}» (eliminada)", None, 'metas')   # sigue siendo un movimiento de meta: no es un ingreso nuevo
         )
     cursor.execute('DELETE FROM apartados WHERE id = ?', (apartado_id,))
     conn.commit()
@@ -112,7 +113,7 @@ def eliminar_apartado(
 @router.post("/api/apartados/{apartado_id}/movimiento", summary="Depositar o retirar en un apartado")
 def movimiento_apartado(apartado_id: int, mov: MovimientoApartado, conn: sqlite3.Connection = Depends(get_tenant_db)):
     # Transacción inmediata para evitar condiciones de carrera en saldos concurrentes
-    conn.execute("BEGIN IMMEDIATE")
+    iniciar_escritura(conn)
     cursor = conn.cursor()
     try:
         apartado = cursor.execute('SELECT * FROM apartados WHERE id = ?', (apartado_id,)).fetchone()

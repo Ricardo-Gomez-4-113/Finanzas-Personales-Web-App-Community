@@ -2442,8 +2442,10 @@ def test_fijos_por_periodo_programados_pausados_y_cuota_msi():
         ("2026-10-22", "Tablet", "programado"), ("2026-10-25", "Netflix", "programado")], p1["items"]
     tablet = p1["items"][0]
     assert (tablet["es_msi"], tablet["cuota"], tablet["total_cuotas"]) == (True, 3, 3), tablet
-    assert p1["totales"] == {"ingresos": 0.0, "fijos": 299.0, "msi": 500.0, "por_pagar": 799.0,
+    assert {k: v for k, v in p1["totales"].items() if k != "desglose"} == {"ingresos": 0.0, "fijos": 299.0, "msi": 500.0, "por_pagar": 799.0,
                              "libre": -799.0, "saldo_al_cierre": -799.0, "saldo_inicial": 0.0}, p1["totales"]
+    # El desglose del periodo (misma fórmula que el libre): ingresos - fijos - compras a meses - otros gastos - metas = libre
+    assert p1["totales"]["desglose"] == {"ingresos": 0.0, "fijos": 299.0, "msi": 500.0, "normales": 0.0, "metas": 0.0, "libre": -799.0}, p1["totales"]["desglose"]
     assert (p2["inicio"], p2["fin"], p2["fecha_cobro"]) == ("2026-10-31", "2026-11-14", "2026-11-15"), p2
     assert [(i["descripcion"], i["estado"]) for i in p2["items"]] == [("Nómina", "programado")], p2["items"]
     assert p2["totales"]["ingresos"] == 14000.0, p2["totales"]

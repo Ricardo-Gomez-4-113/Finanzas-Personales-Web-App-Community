@@ -43,6 +43,7 @@ Reglas:
 - Las cifras de tus respuestas anteriores sí salieron de herramientas, aunque aquí no veas sus resultados (para ahorrar espacio no se guardan en la conversación).
   Por eso NUNCA escribas «Corrección», «Corrijo» ni digas que una respuesta anterior tenía cifras que no venían de una herramienta. Si la persona pide lo
   mismo otra vez, o algo relacionado, vuelve a llamar a la herramienta y contesta con lo que devuelva ahora.
+- Si una herramienta devuelve `aviso_tipo_de_cambio`, dilo en una frase: las cifras convertidas a otra moneda son aproximadas.
 - Depositar en una meta no es un gasto, y retirar no es un ingreso: buscar_movimientos no los incluye salvo que pidas `incluir_metas`. Un gasto fijo puede
   aportar solo a una meta (su `origen` lo dice): si el saldo bajó sin que la persona gastara, búscalo con incluir_metas y explícaselo.
 - {capacidad}

@@ -204,7 +204,7 @@ export function renderTablaMovimientos() {
                 <td class="td-fecha" title="${escapeHTML(t.fecha)}">${escapeHTML(fechaTabla(t.fecha))}</td>
                 <td>${escapeHTML(t.descripcion || '-')} <span class="badge-tag badge-cancelado" title="Cancelado el ${escapeHTML(String(t.cancelado_en || '').slice(0, 16))}">Cancelado</span></td>
                 <td>${escapeHTML(t.categoria || 'Sin categoría')}</td>
-                <td class="td-tipo">${t.tipo === 'gasto' ? 'Gasto' : 'Ingreso'}</td>
+                <td class="td-tipo">${t.apartado_id ? (t.tipo === 'gasto' ? 'Ahorro' : 'Retiro') : (t.tipo === 'gasto' ? 'Gasto' : 'Ingreso')}</td>
                 <td class="td-monto monto-cancelado">${t.tipo === 'gasto' ? '−' : '+'}${montoMxnHTML(t.monto)}</td>
                 <td class="col-acciones">
                     <button type="button" class="btn-accion btn-eliminar" data-on-click="${escapeHTML(JSON.stringify([["borrarCancelado", t.id]]))}" title="Borrar el movimiento cancelado" aria-label="Borrar el movimiento cancelado"><svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
@@ -220,7 +220,7 @@ export function renderTablaMovimientos() {
             <td class="td-fecha" title="${escapeHTML(t.fecha)}">${escapeHTML(fechaTabla(t.fecha))}</td>
             <td>${escapeHTML(t.descripcion || '-')} ${badgesMovimiento(t)}</td>
             <td>${escapeHTML(t.categoria || 'Sin categoría')}</td>
-            <td class="td-tipo">${t.tipo === 'gasto' ? 'Gasto' : 'Ingreso'}</td>
+            <td class="td-tipo">${t.apartado_id ? (t.tipo === 'gasto' ? 'Ahorro' : 'Retiro') : (t.tipo === 'gasto' ? 'Gasto' : 'Ingreso')}</td>
             <td class="td-monto ${t.tipo === 'gasto' ? 'text-gasto' : 'text-ingreso'}">${t.tipo === 'gasto' ? '−' : '+'}${montoMxnHTML(t.monto)}</td>
             <td class="col-acciones">
                 ${botonMeta(t)}
@@ -751,6 +751,9 @@ export async function abrirModalPasarAMeta(id) {
     const t = movimientoPorId(id);
     if (!t) return;
     avisoFormulario('pasar-meta-mensaje');
+    const confirmarBoton = document.getElementById('pasar-meta-confirmar');
+    confirmarBoton.dataset.confirmar = '';
+    confirmarBoton.querySelector('span').textContent = 'Pasar a la meta';
     document.getElementById('pasar-meta-id').value = t.id;
     document.getElementById('pasar-meta-version').value = t.version ?? '';
     document.getElementById('pasar-meta-resumen').textContent = `${t.descripcion || 'Gasto'} · ${fechaTabla(t.fecha)} · ${fmtMXN(t.monto)}`;
@@ -772,7 +775,13 @@ export async function abrirModalPasarAMeta(id) {
                 ? `La meta «${m.nombre}» pasará de ${fmtMXN(m.monto_actual)} a ${fmtMXN(Number(m.monto_actual) + Number(t.monto))}. Tu efectivo no cambia: ese dinero ya había salido. El movimiento deja de contar como gasto del periodo.`
                 : 'Aún no tienes metas. Crea una en Metas para poder pasarle este gasto.';
         };
-        select.onchange = actualizar;
+        select.onchange = () => {
+            const b = document.getElementById('pasar-meta-confirmar');
+            b.dataset.confirmar = '';
+            b.querySelector('span').textContent = 'Pasar a la meta';
+            avisoFormulario('pasar-meta-mensaje');
+            actualizar();
+        };
         actualizar();
         document.getElementById('pasar-meta-confirmar').disabled = metas.length === 0;
     } catch (_) {
@@ -800,16 +809,24 @@ export async function confirmarPasarAMeta(e) {
         const res = await apiFetch(`/api/transacciones/${encodeURIComponent(id)}/pasar-a-meta`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ apartado_id, version_esperada: version === '' ? null : Number(version) }),
+            body: JSON.stringify({ apartado_id, version_esperada: version === '' ? null : Number(version), confirmar: boton.dataset.confirmar === '1' }),
         });
         if (res.ok) {
             const datos = await res.json();
             cerrarModalPasarAMeta();
-            toast(`${datos.mensaje} Ahora tiene ${fmtMXN(datos.nuevo_saldo)}.`, 'ok');
+            const quitados = (datos.fijos_quitados || []).length ? ` Se quitó: ${datos.fijos_quitados.join(', ')}.` : '';
+            toast(`${datos.mensaje} Ahora tiene ${fmtMXN(datos.nuevo_saldo)}.${quitados}`, 'ok');
             await recargar();
         } else {
             const err = await res.json().catch(() => ({}));
-            avisoFormulario('pasar-meta-mensaje', formatErrorDetail(err.detail, 'No se pudo pasar el gasto a la meta.'));
+            if (res.status === 409 && err.detail && err.detail.codigo === 'requiere_confirmacion') {
+                // El gasto cumpliría o rebasaría la meta: se avisa qué pasaría y se pide confirmar con el mismo botón
+                avisoFormulario('pasar-meta-mensaje', err.detail.mensaje);
+                boton.dataset.confirmar = '1';
+                boton.querySelector('span').textContent = 'Pasar de todos modos';
+            } else {
+                avisoFormulario('pasar-meta-mensaje', formatErrorDetail(err.detail, 'No se pudo pasar el gasto a la meta.'));
+            }
         }
     } catch (_) {
         avisoFormulario('pasar-meta-mensaje', 'Error de red al pasar el gasto a la meta.');

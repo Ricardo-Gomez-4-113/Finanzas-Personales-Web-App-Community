@@ -22,16 +22,23 @@ const dias = p => Math.round((new Date(`${p.fin}T00:00:00Z`) - new Date(`${p.ini
 // Ancho de cada segmento como parte del ingreso del periodo. Lo que no cubren fijos, MSI ni libre son metas.
 const porcentaje = (monto, ingreso) => `${Math.min(100, Math.max(0, (monto / ingreso) * 100)).toFixed(2)}%`;
 
+// Ingreso del periodo: el total que calcula el servidor (fijos y registrados a mano); sin él, los ingresos fijos de la lista de Fijos
+const ingresoDe = t => (t.desglose && t.desglose.ingresos !== undefined) ? t.desglose.ingresos : t.ingresos;
+
 function barra(t) {
     const caja = el('span', 'cinta-barra');
+    // El desglose del servidor cuadra con el libre (ingresos - fijos - compras a meses - otros gastos - metas); sin él, la barra de antes
+    const d = t.desglose || { fijos: t.fijos, msi: t.msi, normales: 0, metas: 0, libre: t.libre };
     const segmentos = [
-        ['cinta-seg-fijos', Math.max(0, t.fijos)],
-        ['cinta-seg-msi', Math.max(0, t.msi)],
-        ['cinta-seg-libre', Math.max(0, t.libre)],
+        ['cinta-seg-fijos', Math.max(0, d.fijos)],
+        ['cinta-seg-msi', Math.max(0, d.msi)],
+        ['cinta-seg-normales', Math.max(0, d.normales)],
+        ['cinta-seg-metas', Math.max(0, d.metas)],
+        ['cinta-seg-libre', Math.max(0, d.libre)],
     ];
     segmentos.forEach(([clase, monto], i) => {
         const seg = el('span', `cinta-seg ${clase}`);
-        seg.style.width = porcentaje(monto, t.ingresos);
+        seg.style.width = porcentaje(monto, ingresoDe(t));
         seg.style.animationDelay = `${i * 90}ms`;
         caja.appendChild(seg);
     });
@@ -56,12 +63,12 @@ function celda(p, indice, seleccionado, onSeleccionar) {
         Object.assign(el('strong', 'cinta-periodo-libre'), { innerHTML: montoMxnHTML(t.libre) }),
         el('span', 'cinta-periodo-etiqueta', 'Libre del periodo'),
     );
-    if (t.ingresos > 0) {
+    if (ingresoDe(t) > 0) {
         boton.append(barra(t));
     } else {
-        boton.append(el('span', 'cinta-periodo-sin-ingreso', 'Sin cobro en este periodo'));
+        boton.append(el('span', 'cinta-periodo-sin-ingreso', 'Sin ingresos en este periodo'));
     }
-    boton.append(Object.assign(el('span', 'cinta-periodo-ingreso'), { innerHTML: t.ingresos > 0 ? `Ingreso ${montoMxnHTML(t.ingresos)}` : '' }));
+    boton.append(Object.assign(el('span', 'cinta-periodo-ingreso'), { innerHTML: ingresoDe(t) > 0 ? `Ingreso ${montoMxnHTML(ingresoDe(t))}` : '' }));
     // El libre del periodo no cuenta lo que ya se traía; el tablero sí. En el periodo en curso se muestra la suma para que las dos cifras cuadren a la vista.
     const traia = Number(t.saldo_inicial || 0);
     if (p.en_curso && Math.abs(traia) >= 0.005 && t.saldo_al_cierre !== undefined) {

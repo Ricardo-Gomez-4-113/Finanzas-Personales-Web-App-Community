@@ -277,6 +277,30 @@ def cerrar_meta_si_cumplida(cursor: sqlite3.Cursor, apartado_id: int, fecha: str
     return True
 
 
+def meta_cumplida(cursor: sqlite3.Cursor, apartado_id: int) -> bool:
+    """True si la meta tiene objetivo y su saldo ya lo alcanzó. Una meta libre, sin objetivo, no se cumple nunca."""
+    meta = cursor.execute("SELECT meta_monto, monto_actual FROM apartados WHERE id = ?", (apartado_id,)).fetchone()
+    return bool(meta) and meta["meta_monto"] is not None and a_centavos(meta["monto_actual"]) >= a_centavos(meta["meta_monto"])
+
+
+def historial_de_meta_queda_sin_negativos(cursor: sqlite3.Cursor, apartado_id: int, excluir_movimiento_id: int) -> bool:
+    """Si, al quitar un movimiento de la meta, su saldo sigue sin bajar de cero en NINGUNA fecha (un depósito que ya tuvo un retiro después dejaba la
+    historia en negativo aunque el saldo de hoy alcanzara). El saldo de apertura es lo que la meta guarda sin movimiento que lo respalde."""
+    meta = cursor.execute("SELECT monto_actual FROM apartados WHERE id = ?", (apartado_id,)).fetchone()
+    if meta is None:
+        return False
+    movs = cursor.execute("SELECT id, tipo, monto FROM transacciones WHERE apartado_id = ? ORDER BY fecha, id", (apartado_id,)).fetchall()
+    efecto = lambda m: a_centavos(m["monto"]) * (1 if m["tipo"] == 'gasto' else -1)
+    acumulado = a_centavos(meta["monto_actual"]) - sum(efecto(m) for m in movs)   # apertura
+    for m in movs:
+        if m["id"] == excluir_movimiento_id:
+            continue
+        acumulado += efecto(m)
+        if acumulado < 0:
+            return False
+    return True
+
+
 def sincronizar_meta_de_tarjeta(cursor: sqlite3.Cursor, tarjeta_id: int, apartado_id: Optional[int], incluir_tarjeta: bool = True) -> int:
     """Mantiene ligados a la MISMA meta la tarjeta del presupuesto y los gastos fijos que salen de ella. «Exportar presupuesto a Fijos» toma la meta
     de la tarjeta: si el fijo la tenía y la tarjeta no, el siguiente cargo entraba como gasto y el fondo se quedaba corto. Una compra a meses no aporta
@@ -284,6 +308,9 @@ def sincronizar_meta_de_tarjeta(cursor: sqlite3.Cursor, tarjeta_id: int, apartad
     tarjeta = cursor.execute("SELECT tipo FROM presupuesto_tarjetas WHERE id = ?", (tarjeta_id,)).fetchone()
     if tarjeta is None or (apartado_id is not None and tarjeta["tipo"] == 'msi'):
         return 0
+    if apartado_id is not None and meta_cumplida(cursor, apartado_id):
+        # Los fijos ligados a una meta cumplida se borran en su siguiente cargo: nunca se liga uno nuevo a una (misma regla que en Fijos)
+        raise ValueError("Esa meta ya está cumplida: una tarjeta o un gasto fijo no pueden seguir aportándole.")
     if incluir_tarjeta:
         cursor.execute("UPDATE presupuesto_tarjetas SET apartado_id = ? WHERE id = ?", (apartado_id, tarjeta_id))
     return cursor.execute(
@@ -1131,6 +1158,34 @@ def validar_limite_cargos_ventana(
             )
 
 
+def validar_comprometido_dentro_de_ingresos_fijos(conn: sqlite3.Connection, hoy: date, fecha_str: str, monto: float) -> None:
+    """Un gasto registrado con fecha FUTURA dentro del periodo en curso se suma a lo ya comprometido (cargos programados y gastos con fecha futura): el total
+    no puede superar los ingresos fijos de ese periodo (los ya recibidos más los que faltan). Solo aplica con un ingreso fijo y a fechas dentro del periodo
+    en curso; las de otros periodos se validan cuando les toque. Lanza ValueError."""
+    fecha = date.fromisoformat(fecha_str[:10])
+    if fecha <= hoy:
+        return
+    datos = calcular_periodos(conn, hoy, 1)
+    if datos["ingreso_principal"] is None:
+        return
+    p = datos["periodos"][0]
+    if fecha > date.fromisoformat(p["fin"]):
+        return
+    fijos_recibidos = conn.execute(
+        "SELECT COALESCE(SUM(monto), 0) / 100.0 FROM transacciones WHERE tipo = 'ingreso' AND recurrente_id IS NOT NULL AND substr(fecha, 1, 10) BETWEEN ? AND ?",
+        (p["inicio"], p["fin"])).fetchone()[0]
+    ingresos_fijos_c = a_centavos(float(fijos_recibidos)) + a_centavos(p["ingresos"]["por_recibir"])
+    programados_c = sum(a_centavos(e["monto"]) for e in p["eventos"] if e["fecha"] > hoy.isoformat())
+    registrados_c = a_centavos(float(conn.execute(
+        "SELECT COALESCE(SUM(monto), 0) / 100.0 FROM transacciones WHERE tipo = 'gasto' AND substr(fecha, 1, 10) > ? AND substr(fecha, 1, 10) <= ?",
+        (hoy.isoformat(), p["fin"])).fetchone()[0]))
+    comprometido_c = programados_c + registrados_c + a_centavos(monto)
+    if comprometido_c - ingresos_fijos_c > 1:
+        raise ValueError(
+            f"Lo comprometido en este periodo ({p['inicio']} al {p['fin']}) llegaría a {pesos_en_mensaje(comprometido_c / 100.0)} con este gasto, "
+            f"más que tus ingresos fijos del periodo ({pesos_en_mensaje(ingresos_fijos_c / 100.0)}).")
+
+
 def _menciona(texto: str, claves: list) -> bool:
     """Si el texto nombra alguna clave como palabra: «nu» no está en «menú» ni «gas» en «gastos».
     Las claves de 5 letras o más también valen como inicio de palabra («invers» en «inversión»).
@@ -1793,7 +1848,7 @@ def historial_por_periodos(conn: sqlite3.Connection, hoy: date, maximo: int = 10
     de cobro, por quincena o por semana (`granularidad`). Sin ingreso fijo son meses calendario.
     Van seguidos, sin saltos: un periodo sin movimientos aparece en cero. Se devuelven a lo más `maximo`."""
     filas = conn.execute(
-        "SELECT fecha, tipo, monto FROM transacciones WHERE apartado_id IS NULL ORDER BY fecha"
+        "SELECT fecha, tipo, monto FROM transacciones WHERE apartado_id IS NULL AND COALESCE(rubro, '') != 'metas' ORDER BY fecha"
     ).fetchall()
     principal = _ingreso_principal(_recurrentes_vigentes(conn))
     granularidad = GRANULARIDAD_POR_FRECUENCIA[principal["frecuencia"]] if principal else 'mes'
@@ -2257,6 +2312,13 @@ def fijos_por_periodo(conn: sqlite3.Connection, hoy: date, n: int = 3) -> Dict[s
         grupo["totales"]["libre"] = resumen["remanente"]
         grupo["totales"]["saldo_al_cierre"] = resumen["saldo_final"]
         grupo["totales"]["saldo_inicial"] = resumen["saldo_inicial"]   # lo que se traía al abrir el periodo (el libre no lo cuenta)
+        # Desglose completo del periodo, con la misma fórmula que el libre: ingresos - fijos - compras a meses - otros gastos - metas = libre.
+        # (Los totales de arriba salen de la lista de Fijos y mezclan los aportes fijos a metas con los fijos y no traen los gastos normales ni los depósitos a metas.)
+        grupo["totales"]["desglose"] = {
+            "ingresos": resumen["ingresos"]["total"],
+            "fijos": resumen["gastos"]["fijos"], "msi": resumen["gastos"]["msi"], "normales": resumen["gastos"]["normales"],
+            "metas": resumen["metas"], "libre": resumen["remanente"],
+        }
 
     pausados = []
     for r in conn.execute("SELECT * FROM recurrentes WHERE activo = 0").fetchall():
@@ -2274,8 +2336,9 @@ def fijos_por_periodo(conn: sqlite3.Connection, hoy: date, n: int = 3) -> Dict[s
 def calcular_periodo_actual(conn: sqlite3.Connection, hoy: date, balance: float) -> Dict[str, Any]:
     """
     Vista del periodo en curso de calcular_periodos para el tablero: del último cobro al siguiente.
-    Lista los cargos programados que faltan antes del próximo cobro y calcula cuánto queda libre del
-    balance actual, sumando los ingresos que aún llegan dentro del periodo.
+    `balance` es el dinero que ya hay HOY (movimientos con fecha hasta hoy). Lo que todavía no ocurre y cae dentro del periodo se suma aparte:
+    los ingresos que aún llegan (fijos programados y los registrados a mano con fecha futura) y los gastos comprometidos (cargos programados y
+    gastos registrados con fecha futura). Lo fechado después del cobro es de otro periodo y no cuenta aquí.
     """
     datos = calcular_periodos(conn, hoy, 1)
     p = datos["periodos"][0]
@@ -2284,6 +2347,16 @@ def calcular_periodo_actual(conn: sqlite3.Connection, hoy: date, balance: float)
     eventos = [{k: e[k] for k in ("fecha", "descripcion", "monto", "es_msi")} for e in p["eventos"] if e["fecha"] > hoy.isoformat()]
     comprometido = round(sum(e["monto"] for e in eventos), 2)
     por_recibir = p["ingresos"]["por_recibir"]
+    for f in conn.execute(
+        "SELECT fecha, monto, tipo, descripcion FROM transacciones WHERE substr(fecha, 1, 10) > ? AND substr(fecha, 1, 10) <= ? ORDER BY fecha, id",
+        (hoy.isoformat(), p["fin"]),
+    ).fetchall():
+        if f["tipo"] == 'ingreso':
+            por_recibir = round(por_recibir + float(f["monto"]), 2)
+        else:
+            comprometido = round(comprometido + float(f["monto"]), 2)
+            eventos.append({"fecha": f["fecha"][:10], "descripcion": f["descripcion"] or "Gasto registrado", "monto": round(float(f["monto"]), 2), "es_msi": False})
+    eventos.sort(key=lambda e: (e["fecha"], e["descripcion"]))
     return {
         "inicio": inicio.isoformat(),
         "fin": fin.isoformat(),
@@ -2312,7 +2385,7 @@ def gastos_por_categoria_periodo(conn: sqlite3.Connection, desde: str, hasta: st
         SELECT COALESCE(c.nombre, 'Sin categoría') AS categoria, SUM(t.monto) / 100.0 AS total
         FROM transacciones t
         LEFT JOIN categorias c ON c.id = t.categoria_id
-        WHERE t.tipo = 'gasto' AND t.apartado_id IS NULL AND substr(t.fecha, 1, 10) BETWEEN ? AND ?
+        WHERE t.tipo = 'gasto' AND t.apartado_id IS NULL AND COALESCE(t.rubro, '') != 'metas' AND substr(t.fecha, 1, 10) BETWEEN ? AND ?
         GROUP BY t.categoria_id
         ORDER BY total DESC
         """,
@@ -2376,7 +2449,8 @@ def calcular_resumen(conn: sqlite3.Connection, moneda_base: str, tasa_usd_mxn: f
         "inversiones": round(inversiones_total, 2),
         "deuda_msi": round(conv(deuda_msi), 2),
         "patrimonio_neto": round(patrimonio, 2),
-        "periodo": _periodo_en_moneda(calcular_periodo_actual(conn, hoy, balance), conv),
+        # El disponible es lo que hay HOY: un ingreso o un gasto con fecha futura no se ha recibido ni salido todavía (entra como «por recibir» o «comprometido»)
+        "periodo": _periodo_en_moneda(calcular_periodo_actual(conn, hoy, balance_disponible_a_fecha(cursor, hoy.isoformat())), conv),
         "periodos": _periodos_en_moneda(calcular_periodos(conn, hoy)["periodos"], conv),
     }
 

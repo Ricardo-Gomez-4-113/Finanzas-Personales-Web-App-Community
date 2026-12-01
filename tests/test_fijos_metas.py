@@ -542,8 +542,14 @@ def test_sacar_de_la_meta_devuelve_el_gasto_y_solo_si_la_meta_conserva_ese_diner
     meta = _meta(conn, 100000)
     _fijo_id, cargo = _cargo_de_fijo_sin_meta(conn, 800.0)
     original = dict(_filas(conn, "SELECT * FROM transacciones WHERE id = ?", cargo)[0])
+    # Pasado a la meta y devuelto enseguida: todo vuelve a como estaba
     pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta), conn)
-    # La meta ya no tiene todo ese dinero (retiró parte): no se puede devolver a gasto sin dejarla en negativo
+    sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
+    vuelto = dict(_filas(conn, "SELECT * FROM transacciones WHERE id = ?", cargo)[0])
+    assert vuelto["apartado_id"] is None and vuelto["rubro"] == "fijos" and vuelto["monto"] == original["monto"] == 800.0, vuelto
+    assert _guardado(conn, meta) == 0.0
+    # Pasado otra vez, la meta retira parte de ese dinero: ya no se puede devolver a gasto (la meta quedaría en negativo)
+    pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta), conn)
     movimiento_apartado(meta, MovimientoApartado(monto=300, accion="retirar"), conn)
     try:
         sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
@@ -552,14 +558,11 @@ def test_sacar_de_la_meta_devuelve_el_gasto_y_solo_si_la_meta_conserva_ese_diner
     else:
         raise AssertionError("dejó la meta en negativo")
     assert _guardado(conn, meta) == 500.0
-    movimiento_apartado(meta, MovimientoApartado(monto=300, accion="depositar"), conn)   # lo repone
-    sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
-    vuelto = dict(_filas(conn, "SELECT * FROM transacciones WHERE id = ?", cargo)[0])
-    assert vuelto["apartado_id"] is None and vuelto["rubro"] == "fijos" and vuelto["monto"] == original["monto"] == 800.0, vuelto
-    assert _guardado(conn, meta) == 0.0, _guardado(conn, meta)
     # Un movimiento que no es una aportación a una meta no se puede «sacar»
+    otro = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, rubro) VALUES ('2026-02-12', ?, 'gasto', 1, 'normales') RETURNING id", a_centavos(10))[0]["id"]
+    conn.commit()
     try:
-        sacar_movimiento_de_meta(cargo, SacarDeMeta(), conn)
+        sacar_movimiento_de_meta(otro, SacarDeMeta(), conn)
     except HTTPException as error:
         assert error.status_code == 400, error.detail
     else:
@@ -598,6 +601,140 @@ def test_ligar_un_fijo_a_una_meta_liga_tambien_su_tarjeta_y_los_demas_fijos_de_e
     suelto = _fijo(conn, None, 100)
     editar_recurrente(suelto, RecurrenteUpdate(apartado_id=meta), conn)
     assert _filas(conn, "SELECT apartado_id FROM recurrentes WHERE id = ?", suelto)[0]["apartado_id"] == meta and metas() == ([None, None], None)
+
+
+def test_una_tarjeta_no_se_liga_a_una_meta_cumplida_y_conservar_la_que_ya_tenia_no_se_rechaza():
+    from routers.presupuesto import TarjetaPresupuestoUpdate, actualizar_tarjeta
+    from finanzas_core import sincronizar_meta_de_tarjeta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    _ingreso_fijo(conn, 20000)
+    meta = _meta(conn, 1000)
+    conn.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (a_centavos(1000), meta))   # ya llegó al objetivo
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, dia_pago) VALUES ('NU', 'wallet', 'gold', 10.0, 500000, 5)")
+    tarjeta = _filas(conn, "SELECT id FROM presupuesto_tarjetas WHERE nombre = 'NU'")[0]["id"]
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, presupuesto_tarjeta_id, activo) "
+                 "VALUES ('NU', 'gasto', 500000, 'mensual', 5, '2026-03-05', 1, ?, 1)", (tarjeta,))
+    conn.commit()
+    try:
+        actualizar_tarjeta(tarjeta, TarjetaPresupuestoUpdate(apartado_id=meta), conn)
+    except HTTPException as error:
+        assert error.status_code == 422 and "ya está cumplida" in error.detail, error.detail
+    else:
+        raise AssertionError("ligó la tarjeta a una meta cumplida: su fijo se habría borrado en el siguiente cargo")
+    assert _filas(conn, "SELECT apartado_id FROM recurrentes WHERE descripcion = 'NU'")[0]["apartado_id"] is None
+    assert _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta)[0]["apartado_id"] is None
+    # La función del núcleo tampoco lo permite por su cuenta
+    try:
+        sincronizar_meta_de_tarjeta(conn.cursor(), tarjeta, meta)
+    except ValueError as error:
+        assert "ya está cumplida" in str(error)
+    else:
+        raise AssertionError("el núcleo ligó una meta cumplida")
+    # Una tarjeta que ya tenía esa meta (se cumplió después) se puede seguir editando sin tocar su vínculo
+    conn.execute("UPDATE presupuesto_tarjetas SET apartado_id = ? WHERE id = ?", (meta, tarjeta))
+    conn.commit()
+    actualizar_tarjeta(tarjeta, TarjetaPresupuestoUpdate(nombre="NU renombrada", apartado_id=meta), conn)
+    assert _filas(conn, "SELECT nombre, apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta)[0]["nombre"] == "NU renombrada"
+
+
+def test_pasar_un_gasto_que_cumpliria_la_meta_avisa_primero_y_solo_al_confirmar_quita_sus_fijos():
+    from routers.movimientos import PasarAMeta, SacarDeMeta, pasar_movimiento_a_meta, sacar_movimiento_de_meta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 1000)
+    conn.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (a_centavos(800), meta))
+    _fijo_id, cargo = _cargo_de_fijo_sin_meta(conn, 500.0)
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, apartado_id, activo) "
+                 "VALUES ('Aporte a la meta', 'gasto', ?, 'mensual', 1, '2026-03-01', 1, ?, 1)", (a_centavos(100), meta))   # un fijo que le aporta
+    conn.commit()
+    antes = [dict(f) for f in _filas(conn, "SELECT * FROM transacciones ORDER BY id")]
+    # Sin confirmar: avisa (409 con el detalle y los fijos que se quitarían) y no toca nada
+    try:
+        pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta), conn)
+    except HTTPException as error:
+        d = error.detail
+        assert error.status_code == 409 and d["codigo"] == "requiere_confirmacion", d
+        assert "rebasa el objetivo por $300.00" in d["mensaje"] and "«Aporte a la meta»" in d["mensaje"] and "no se recuperan" in d["mensaje"], d["mensaje"]
+    else:
+        raise AssertionError("pasó un gasto que rebasa la meta sin avisar")
+    assert [dict(f) for f in _filas(conn, "SELECT * FROM transacciones ORDER BY id")] == antes and _guardado(conn, meta) == 800.0
+    assert _filas(conn, "SELECT COUNT(*) AS n FROM recurrentes WHERE apartado_id = ?", meta)[0]["n"] == 1
+    # Confirmado: se pasa, la meta queda cumplida y se informa qué fijos se quitaron
+    r = pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta, confirmar=True), conn)
+    assert r["fijos_quitados"] == ["Aporte a la meta"] and r["nuevo_saldo"] == 1300.0, r
+    assert _filas(conn, "SELECT COUNT(*) AS n FROM recurrentes WHERE apartado_id = ?", meta)[0]["n"] == 0
+    # Una meta ya cumplida también pide confirmar, y sin fijos que quitar no hay nada que listar
+    cargo2 = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, rubro) VALUES ('2026-02-12', ?, 'gasto', 1, 'normales') RETURNING id", a_centavos(50))[0]["id"]
+    conn.commit()
+    try:
+        pasar_movimiento_a_meta(cargo2, PasarAMeta(apartado_id=meta), conn)
+    except HTTPException as error:
+        assert error.status_code == 409 and "rebasa el objetivo" in error.detail["mensaje"] and "gasto fijo" not in error.detail["mensaje"], error.detail
+    else:
+        raise AssertionError("pasó dinero a una meta ya cumplida sin avisar")
+
+
+def test_un_gasto_con_fecha_futura_no_pasa_a_una_meta():
+    from routers.movimientos import PasarAMeta, pasar_movimiento_a_meta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 100000)
+    futuro = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, rubro) VALUES ('2099-12-31', ?, 'gasto', 1, 'normales') RETURNING id", a_centavos(1000))[0]["id"]
+    conn.commit()
+    try:
+        pasar_movimiento_a_meta(futuro, PasarAMeta(apartado_id=meta), conn)
+    except HTTPException as error:
+        assert error.status_code == 400 and "fecha futura" in error.detail, error.detail
+    else:
+        raise AssertionError("la meta recibió dinero que todavía no sale")
+    assert _guardado(conn, meta) == 0.0
+
+
+def test_devolver_a_gasto_un_deposito_que_ya_tuvo_un_retiro_posterior_se_rechaza_aunque_el_saldo_de_hoy_alcance():
+    from routers.movimientos import SacarDeMeta, sacar_movimiento_de_meta
+    conn = _bd()
+    _ingreso(conn, 100000, "2026-01-01")
+    meta = _meta(conn, 100000)
+    ids = {}
+    for etiqueta, fecha, tipo in (("dep1", "2026-11-01", "gasto"), ("ret", "2026-11-16", "ingreso"), ("dep2", "2026-12-01", "gasto")):
+        ids[etiqueta] = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, apartado_id, rubro) VALUES (?, ?, ?, 1, ?, 'metas') RETURNING id",
+                               fecha, a_centavos(500), tipo, meta)[0]["id"]
+    conn.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (a_centavos(500), meta))   # 500 - 500 + 500
+    conn.commit()
+    try:
+        sacar_movimiento_de_meta(ids["dep1"], SacarDeMeta(), conn)
+    except HTTPException as error:
+        assert error.status_code == 400 and "ya no tiene ese dinero" in error.detail, error.detail
+    else:
+        raise AssertionError("dejó la meta en negativo entre el 16 de noviembre y el 1 de diciembre")
+    assert _guardado(conn, meta) == 500.0
+    # El último depósito sí se puede devolver: la historia queda en 500 - 500 = 0
+    sacar_movimiento_de_meta(ids["dep2"], SacarDeMeta(), conn)
+    assert _guardado(conn, meta) == 0.0
+
+
+def test_borrar_una_meta_no_convierte_sus_depositos_en_gasto_ni_su_dinero_devuelto_en_ingreso():
+    from routers.apartados import MovimientoApartado, movimiento_apartado
+    from finanzas_core import calcular_periodos, gastos_por_categoria_periodo, historial_por_periodos
+    conn = _bd()
+    _ingreso(conn, 10000, "2026-11-02")
+    meta = _meta(conn, 100000)
+    movimiento_apartado(meta, MovimientoApartado(monto=3000, accion="depositar"), conn)
+    hoy = date.today()
+    mes = f"{hoy.year}-{hoy.month:02d}"
+    historial = lambda: [(p["inicio"][:7], p["ingresos"], p["gastos"]) for p in historial_por_periodos(conn, hoy)["periodos"]]
+    categorias = lambda: gastos_por_categoria_periodo(conn, "2026-01-01", "2099-12-31", "MXN", 20)["total"]
+    antes = (historial(), categorias())
+    assert antes[1] == 0.0, "un depósito a una meta no es un gasto"
+    eliminar_apartado(meta, True, conn)
+    assert (historial(), categorias()) == antes, "borrar la meta no cambia lo que fue gasto ni lo que fue ingreso"
+    # Y coincide con los periodos del Resumen: ahorro y devolución se compensan, sin gasto ni ingreso nuevos
+    periodos = calcular_periodos(conn, hoy, 3)["periodos"]
+    assert all(p["gastos"]["total"] == 0 for p in periodos) and round(sum(p["metas"] for p in periodos), 2) == 0.0, [(p["inicio"], p["gastos"]["total"], p["metas"]) for p in periodos]
+    # El dinero sigue en la caja: el saldo disponible es el del ingreso original
+    assert balance_disponible_a_fecha(conn.cursor(), "2099-12-31") == 10000.0
 
 
 def test_la_vista_previa_de_exportar_avisa_cuando_quitaria_o_cambiaria_la_meta_de_un_fijo():
