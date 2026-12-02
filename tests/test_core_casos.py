@@ -501,6 +501,126 @@ def test_validar_saldo_mira_las_fechas_posteriores_y_se_detiene_al_centavo():
     core.validar_saldo_disponible_fecha(cur, "2026-11-05", 999999.0, tipo="ingreso")
 
 
+def _presupuesto_con_fijos(conn):
+    """Ingreso fijo $10,000 al mes; Renta $3,000 (Vivienda), Luz $500 (Servicios) y una MSI de $200 al mes (3 cuotas, ninguna cargada)."""
+    def fijo(descripcion, tipo, monto, categoria, **extra):
+        campos = dict(descripcion=descripcion, tipo=tipo, monto=a_centavos(monto), frecuencia="mensual", dia=1, proxima_fecha="2027-01-01", categoria_id=categoria, activo=1)
+        campos.update(extra)
+        conn.execute(f"INSERT INTO recurrentes ({', '.join(campos)}) VALUES ({', '.join('?' for _ in campos)})", tuple(campos.values()))
+        return conn.execute("SELECT id FROM recurrentes WHERE descripcion = ?", (descripcion,)).fetchone()["id"]
+    ids = {
+        "nomina": fijo("Nómina", "ingreso", 10000, 12),
+        "renta": fijo("Renta", "gasto", 3000, 4),
+        "luz": fijo("Luz", "gasto", 500, 5),
+        "tablet": fijo("Tablet", "gasto", 200, 10, monto_total=a_centavos(600), total_cuotas=3, cuotas_generadas=0),
+    }
+    conn.commit()
+    return ids
+
+
+def _tarjetas(conn):
+    return {f["nombre"]: (f["monto"], f["porcentaje"], f["orden"], f["notas"]) for f in
+            conn.execute("SELECT nombre, monto, porcentaje, orden, notas FROM presupuesto_tarjetas").fetchall()}
+
+
+def test_sincronizar_presupuesto_unificado_reparte_porcentajes_del_ingreso_y_no_duplica():
+    conn = _bd()
+    ids = _presupuesto_con_fijos(conn)
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="unificado")
+    tarjetas = _tarjetas(conn)
+    assert set(tarjetas) == {"Gastos Fijos", "Compras a Meses (MSI)"}, tarjetas
+    assert tarjetas["Gastos Fijos"][:2] == (3500.0, 35.0), tarjetas
+    assert tarjetas["Compras a Meses (MSI)"][:2] == (200.0, 2.0), tarjetas
+    assert conn.execute("SELECT ingreso_base FROM presupuesto_config WHERE id = 1").fetchone()["ingreso_base"] == 10000.0
+    # Segunda vez: la misma tarjeta se actualiza, no se crea otra
+    conn.execute("UPDATE recurrentes SET monto = ? WHERE id = ?", (a_centavos(4000), ids["renta"]))
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="unificado")
+    tarjetas = _tarjetas(conn)
+    assert len(tarjetas) == 2 and tarjetas["Gastos Fijos"][:2] == (4500.0, 45.0) and tarjetas["Gastos Fijos"][3] == "Importado de Fijos y MSI", tarjetas
+    assert tarjetas["Compras a Meses (MSI)"][3] == "Cuotas mensuales activas"
+
+
+def test_sincronizar_presupuesto_individual_crea_una_tarjeta_por_fijo_en_orden_y_respeta_las_que_ya_existen():
+    conn = _bd()
+    ids = _presupuesto_con_fijos(conn)
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="individual")
+    tarjetas = _tarjetas(conn)
+    assert set(tarjetas) == {"Renta", "Luz", "Tablet (MSI)"}, tarjetas
+    assert (tarjetas["Renta"][:3], tarjetas["Luz"][:3], tarjetas["Tablet (MSI)"][:3]) == ((3000.0, 30.0, 10), (500.0, 5.0, 20), (200.0, 2.0, 30)), tarjetas
+    assert tarjetas["Tablet (MSI)"][3] == "Mes 1/3" and tarjetas["Renta"][3] == "Vivienda", tarjetas
+    conn.execute("UPDATE presupuesto_tarjetas SET notas = 'mi nota' WHERE nombre = 'Renta'")
+    conn.execute("UPDATE recurrentes SET monto = ? WHERE id = ?", (a_centavos(3500), ids["renta"]))
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="individual")
+    tarjetas = _tarjetas(conn)
+    assert len(tarjetas) == 3 and tarjetas["Renta"][:2] == (3500.0, 35.0) and tarjetas["Renta"][3] == "mi nota", "se actualiza el monto y se conserva la nota de la persona"
+    # Una tarjeta que la persona nombró «tablet» (sin «(MSI)») se reutiliza en vez de crear otra
+    conn.execute("DELETE FROM presupuesto_tarjetas WHERE nombre = 'Tablet (MSI)'")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, porcentaje, monto, notas, orden) VALUES ('tablet', 0, 0, 'mía', 90)")
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="individual")
+    tarjetas = _tarjetas(conn)
+    assert "Tablet (MSI)" not in tarjetas and tarjetas["tablet"][:2] == (200.0, 2.0), tarjetas
+
+
+def test_sincronizar_presupuesto_por_categoria_suma_los_fijos_de_cada_una():
+    conn = _bd()
+    ids = _presupuesto_con_fijos(conn)
+    conn.execute("UPDATE recurrentes SET categoria_id = 4 WHERE id = ?", (ids["luz"],))   # Renta y Luz: las dos en Vivienda
+    conn.commit()
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="categoria")
+    tarjetas = _tarjetas(conn)
+    assert set(tarjetas) == {"Vivienda", "Compras a meses"}, tarjetas
+    assert tarjetas["Vivienda"][:3] == (3500.0, 35.0, 10) and tarjetas["Vivienda"][3] == "Renta, Luz", tarjetas
+    assert tarjetas["Compras a meses"][:3] == (200.0, 2.0, 20), tarjetas
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="categoria")
+    assert len(_tarjetas(conn)) == 2, "una segunda corrida no duplica las tarjetas"
+
+
+def test_sincronizar_presupuesto_reemplazar_borra_las_tarjetas_viejas_y_recurrentes_ids_limita_lo_que_entra():
+    conn = _bd()
+    ids = _presupuesto_con_fijos(conn)
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, porcentaje, monto, notas, orden) VALUES ('Vieja', 10, ?, 'mía', 1)", (a_centavos(1000),))
+    conn.commit()
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="individual", recurrentes_ids=[ids["luz"]])
+    assert set(_tarjetas(conn)) == {"Vieja", "Luz"}, "sin reemplazar, la tarjeta de la persona se queda y solo entra el fijo pedido"
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="individual", reemplazar=True)
+    assert set(_tarjetas(conn)) == {"Renta", "Luz", "Tablet (MSI)"}, "reemplazar parte de cero"
+
+
+def test_sincronizar_presupuesto_sin_actualizar_el_ingreso_conserva_el_de_la_persona():
+    conn = _bd()
+    _presupuesto_con_fijos(conn)
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = ? WHERE id = 1", (a_centavos(20000),))
+    conn.commit()
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="individual", actualizar_ingreso=False)
+    assert conn.execute("SELECT ingreso_base FROM presupuesto_config WHERE id = 1").fetchone()["ingreso_base"] == 20000.0
+    tarjetas = _tarjetas(conn)
+    assert tarjetas["Renta"][:2] == (3000.0, 15.0), tarjetas   # el porcentaje sale del ingreso que la persona tiene, no del fijo
+
+
+def test_distribucion_guardada_vacia_o_ilegible_usa_la_de_por_defecto_y_nunca_lanza():
+    config = [{"id": 1, "nombre": "Q1", "dia": 5}, {"id": 2, "nombre": "Q2", "dia": 20}]
+    por_defecto = core.calcular_distribucion_subperiodos(1000.0, config)
+    for guardada in ("[]", "no es json", "{\"a\": 1}", "", None, []):
+        assert core.calcular_distribucion_tarjeta_asimetrica(1000.0, config, guardada) == por_defecto, guardada
+
+
+def test_distribucion_asimetrica_reparte_por_porcentaje_o_por_proporcion_y_una_parte_de_cero_no_tiene_dia():
+    config = [{"id": 1, "nombre": "Q1", "dia": 5}, {"id": 2, "nombre": "Q2", "dia": 20}]
+    por_porcentaje = core.calcular_distribucion_tarjeta_asimetrica(1000.0, config, [{"id": 1, "dia": 5, "porcentaje": 60, "monto": 0}, {"id": 2, "dia": 20, "porcentaje": 40, "monto": 0}])
+    assert [p["monto"] for p in por_porcentaje] == [600.0, 400.0], por_porcentaje
+    # Sin porcentajes, los montos guardados son proporciones: 300/100 sobre $1,000 -> 750/250 y 75 %/25 %
+    por_proporcion = core.calcular_distribucion_tarjeta_asimetrica(1000.0, config, [{"id": 1, "dia": 5, "monto": 300}, {"id": 2, "dia": 20, "monto": 100}])
+    assert [p["monto"] for p in por_proporcion] == [750.0, 250.0] and [p["porcentaje"] for p in por_proporcion] == [75.0, 25.0], por_proporcion
+    # Si ya suman el total no se tocan
+    exacta = core.calcular_distribucion_tarjeta_asimetrica(1000.0, config, [{"id": 1, "dia": 5, "monto": 700}, {"id": 2, "dia": 20, "monto": 300}])
+    assert [p["monto"] for p in exacta] == [700, 300]
+    # Una parte de $0 no cobra ningún día; sin montos ni porcentajes no hay división entre cero
+    con_cero = core.calcular_distribucion_tarjeta_asimetrica(1000.0, config, [{"id": 1, "dia": 5, "porcentaje": 100, "monto": 0}, {"id": 2, "dia": 20, "porcentaje": 0, "monto": 0}])
+    assert [p["monto"] for p in con_cero] == [1000.0, 0.0] and [p["dia"] for p in con_cero] == [5, None], con_cero
+    sin_nada = core.calcular_distribucion_tarjeta_asimetrica(1000.0, config, [{"id": 1, "dia": 5, "monto": 0}, {"id": 2, "dia": 20, "monto": 0}])
+    assert [p["dia"] for p in sin_nada] == [None, None], sin_nada
+
+
 def _todas():
     return [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
 

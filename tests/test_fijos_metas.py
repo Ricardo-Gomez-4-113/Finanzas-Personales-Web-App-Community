@@ -869,6 +869,33 @@ def test_ligar_la_tarjeta_a_una_meta_no_toca_cuotas_msi_ni_ingresos_ni_tarjetas_
     assert _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta_msi)[0]["apartado_id"] is None
 
 
+def test_exportar_sin_ingreso_no_crea_nomina_omite_tarjetas_de_cero_y_una_msi_con_meta_sale_sin_meta():
+    conn = _bd()
+    meta = _meta(conn, 20000)
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, unidad_orden) VALUES ('Renta', 'home', 'blue', 20, 600000, 1)")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, unidad_orden) VALUES ('Vacía', 'home', 'blue', 0, 0, 1)")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, unidad_orden, tipo, msi_cuotas, apartado_id) "
+                 "VALUES ('Laptop', 'credit-card', 'amber', 5, 150000, 1, 'msi', 6, ?)", (meta,))
+    conn.execute("UPDATE presupuesto_unidades SET dia_pago = 5 WHERE orden = 1")
+    conn.commit()
+    r = exportar_presupuesto_a_fijos_core(conn.cursor(), incluir_ingreso=False, fecha_base=date(2026, 10, 1))
+    conn.commit()
+    fijos = {f["descripcion"]: f for f in _filas(conn, "SELECT * FROM recurrentes")}
+    assert set(fijos) == {"Renta", "Laptop"}, "sin nómina ni la tarjeta de $0"
+    assert fijos["Renta"]["monto"] == 6000.0 and fijos["Renta"]["tipo"] == "gasto" and fijos["Renta"]["apartado_id"] is None
+    assert fijos["Laptop"]["total_cuotas"] == 6 and fijos["Laptop"]["monto_total"] == 9000.0 and fijos["Laptop"]["apartado_id"] is None, dict(fijos["Laptop"])
+    creados = [d for d in r["detalles"] if d["accion"] == "creado"]
+    assert r["total_procesados"] == len(creados) == 2, r
+    # Con nómina, el ingreso del presupuesto se vuelve un fijo de ingreso
+    conn2 = _bd()
+    conn2.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    conn2.commit()
+    exportar_presupuesto_a_fijos_core(conn2.cursor(), incluir_ingreso=True, fecha_base=date(2026, 10, 1))
+    ingresos = _filas(conn2, "SELECT monto FROM recurrentes WHERE tipo = 'ingreso'")
+    assert [i["monto"] for i in ingresos] == [30000.0]
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import descubrir, ejecutar
