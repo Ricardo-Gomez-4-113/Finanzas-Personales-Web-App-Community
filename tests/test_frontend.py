@@ -733,7 +733,7 @@ def test_presupuesto_muestra_totales_en_una_linea(navegador, base):
         _ir(page, "tab-presupuesto")
         # Las cuatro tarjetas KPI se quitaron: los totales van en una sola línea del encabezado de pagos
         assert page.locator(".pres-kpi-card").count() == 0
-        _esperar(page, "document.querySelector('#lbl-pres-totales').textContent.includes('Sin asignar')")
+        _esperar(page, "document.querySelector('#lbl-pres-totales').textContent.includes('Por asignar')")
         texto = page.inner_text("#lbl-pres-totales")
         assert "Ingreso" in texto and "Asignado" in texto and "$" in texto, texto
         # El día de cobro se fija en cada pago: la configuración del ingreso ya no tiene ese campo
@@ -2712,7 +2712,14 @@ def test_etiqueta_del_tipo_de_cambio_avisa_cuando_es_de_respaldo(navegador, base
                 datos["tasas"]["MXN"] = 19.5
                 datos["en_respaldo"] = en_respaldo
                 route.fulfill(response=resp, json=datos)
+            def servir_inversiones(route):
+                # /api/inversiones también reporta la tasa y la pone en la etiqueta: se simula la misma
+                resp = route.fetch()
+                datos = resp.json()
+                datos["tasa_usd_mxn"] = 19.5
+                route.fulfill(response=resp, json=datos)
             page.route("**/api/tipo-cambio", servir)
+            page.route("**/api/inversiones?*", servir_inversiones)
             _login(page, base)
             _esperar(page, "document.getElementById('badge-tasa-global').textContent.includes('19.50')")
             assert not errores, "errores de JS:\n" + "\n".join(errores)

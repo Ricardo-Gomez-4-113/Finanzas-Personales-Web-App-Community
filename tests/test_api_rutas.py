@@ -368,6 +368,62 @@ def test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimie
         hilo_servidor.join(timeout=10)
 
 
+def test_cotizar_y_buscar_validan_el_ticker_usan_cache_y_tienen_tope_por_cuenta(client):
+    """El ticker se valida antes de salir al mercado, repetir la misma cotización no vuelve a salir, y una cuenta no puede agotar la cuota de todas."""
+    _crear_usuario("ruta_cotiza_tope")
+    _crear_usuario("ruta_cotiza_otra")
+    h, otra = _login(client, "ruta_cotiza_tope"), _login(client, "ruta_cotiza_otra")
+    salidas = []
+
+    def mercado(t):
+        salidas.append(t)
+        return (100.0, "USD")
+    rinversiones._cache_en_vivo.clear()
+    rinversiones._consultas_de_mercado.clear()
+    original_tope = rinversiones.MAX_CONSULTAS_MERCADO_POR_MINUTO
+    rinversiones.MAX_CONSULTAS_MERCADO_POR_MINUTO = 3
+    try:
+        with _parchar(rinversiones, consultar_precio_y_moneda_mercado=mercado, buscar_tickers_mercado=lambda q: [{"symbol": "X"}]):
+            # Un ticker enorme o con caracteres raros se rechaza sin tocar el mercado
+            for malo in ("A" * 5000, "AB CD", "VOO;DROP", "A" * 16):
+                assert client.get(f"/api/inversiones/cotizar/{malo}", headers=h).status_code in (404, 422), malo
+            assert salidas == [], "un ticker inválido no llega al mercado"
+            assert client.get("/api/inversiones/buscar?q=" + "x" * 41, headers=h).status_code == 422
+            # Repetir el mismo ticker usa el caché y no gasta el tope
+            for _ in range(5):
+                assert client.get("/api/inversiones/cotizar/VOO", headers=h).json()["precio"] == 100.0
+            assert salidas == ["VOO"]
+            # Tres salidas por minuto: la cotización distinta y la búsqueda cuentan; la siguiente se rechaza con 429
+            assert client.get("/api/inversiones/cotizar/QQQ", headers=h).status_code == 200
+            assert client.get("/api/inversiones/buscar?q=micro", headers=h).status_code == 200
+            r = client.get("/api/inversiones/cotizar/AAPL", headers=h)
+            assert r.status_code == 429 and "Demasiadas consultas" in r.json()["detail"], r.text
+            assert client.get("/api/inversiones/buscar?q=otra", headers=h).status_code == 429
+            assert client.get("/api/inversiones/cotizar/VOO", headers=h).status_code == 200, "lo que ya está en caché sigue respondiendo"
+            # Otra cuenta no se ve afectada
+            assert client.get("/api/inversiones/cotizar/AAPL", headers=otra).status_code == 200
+    finally:
+        rinversiones.MAX_CONSULTAS_MERCADO_POR_MINUTO = original_tope
+        rinversiones._cache_en_vivo.clear()
+        rinversiones._consultas_de_mercado.clear()
+
+
+def test_el_tipo_de_cambio_dice_cuando_se_obtuvo_de_verdad(client):
+    import mercado
+    _crear_usuario("ruta_hora_tasas")
+    h = _login(client, "ruta_hora_tasas")
+    previo = mercado._CACHE_TASAS["obtenida_en"]
+    try:
+        mercado._CACHE_TASAS["obtenida_en"] = None
+        assert client.get("/api/tipo-cambio", headers=h).json()["actualizado_en"] is None, "solo respaldo: sin hora inventada"
+        mercado._CACHE_TASAS["obtenida_en"] = 1798761599.0   # 2026-12-31 23:59:59 UTC
+        r = client.get("/api/tipo-cambio", headers=h).json()
+        assert r["actualizado_en"] == "2026-12-31 17:59:59", r["actualizado_en"]   # hora de México
+        assert client.get("/api/public/tipo-cambio").json()["actualizado_en"] == "2026-12-31 17:59:59"
+    finally:
+        mercado._CACHE_TASAS["obtenida_en"] = previo
+
+
 def test_inversion_sin_moneda_toma_la_que_cotiza_el_mercado(client):
     _crear_usuario("ruta_moneda_def")
     h = _login(client, "ruta_moneda_def")
@@ -1011,6 +1067,35 @@ def test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur(c
     assert libro["Fijos y MSI"].cell(row=5, column=4).value == 25.0  # 1,000 pesos
 
 
+def test_excel_trae_el_tipo_de_activo_y_dice_la_verdad_de_las_cotizaciones_y_del_tipo_de_cambio(client):
+    import io
+    import openpyxl
+    import export_service
+    _crear_usuario("ruta_excel_honesto")
+    h = _login(client, "ruta_excel_honesto")
+    for ticker, tipo in (("AAA", "bonos"), ("BBB", None)):
+        cuerpo = {"ticker": ticker, "cantidad": 2, "precio_promedio": 10, "precio_actual": 12, "moneda": "MXN"}
+        if tipo:
+            cuerpo["tipo_activo"] = tipo
+        assert client.post("/api/inversiones", json=cuerpo, headers=h).status_code == 201
+    cotiza_una = lambda tickers: {t: ((15.0, "MXN") if t == "AAA" else (None, "MXN")) for t in tickers}
+    with _parchar(export_service, cotizar_varios=cotiza_una, tasas_en_respaldo=lambda: ["MXN", "EUR"]):
+        r = client.get("/api/exportar-excel?moneda_base=MXN", headers=h)
+    assert r.status_code == 200, r.text[:200]
+    libro = openpyxl.load_workbook(io.BytesIO(r.content))
+    hoja = libro["Inversiones & Allocation"]
+    assert "1 de 2 posiciones no se pudieron cotizar" in hoja["A2"].value and "en vivo" not in hoja["A2"].value, hoja["A2"].value
+    encabezados = [hoja.cell(row=4, column=c).value for c in range(1, 12)]
+    assert encabezados[-1] == "Tipo de activo", encabezados
+    tipos = {hoja.cell(row=r_, column=1).value: hoja.cell(row=r_, column=11).value for r_ in (5, 6)}
+    assert tipos == {"AAA": "Bonos", "BBB": "Sin clasificar"}, tipos
+    assert "valor aproximado de respaldo" in libro.worksheets[0]["A2"].value, libro.worksheets[0]["A2"].value
+    # Con todo cotizado y la tasa real no hay ningún aviso
+    with _parchar(export_service, cotizar_varios=lambda ts: {t: (15.0, "MXN") for t in ts}, tasas_en_respaldo=lambda: []):
+        limpio = openpyxl.load_workbook(io.BytesIO(client.get("/api/exportar-excel?moneda_base=MXN", headers=h).content))
+    assert "no se pudieron cotizar" not in limpio["Inversiones & Allocation"]["A2"].value and "aproximado" not in limpio.worksheets[0]["A2"].value
+
+
 def test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client):
     """Hallazgo de la auditoría: una descripción, un nombre de meta o un ticker que empieza con = + - @ no puede abrirse
     como fórmula en Excel."""
@@ -1098,6 +1183,9 @@ if __name__ == "__main__":
             (test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar, lambda: test_inversiones_con_mercado_simulado_sincronizar_cotizar_y_buscar(client)),
             (test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api, lambda: test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_a_la_meta_por_la_api(client)),
             (test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimiento, lambda: test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimiento(client)),
+            (test_cotizar_y_buscar_validan_el_ticker_usan_cache_y_tienen_tope_por_cuenta, lambda: test_cotizar_y_buscar_validan_el_ticker_usan_cache_y_tienen_tope_por_cuenta(client)),
+            (test_el_tipo_de_cambio_dice_cuando_se_obtuvo_de_verdad, lambda: test_el_tipo_de_cambio_dice_cuando_se_obtuvo_de_verdad(client)),
+            (test_excel_trae_el_tipo_de_activo_y_dice_la_verdad_de_las_cotizaciones_y_del_tipo_de_cambio, lambda: test_excel_trae_el_tipo_de_activo_y_dice_la_verdad_de_las_cotizaciones_y_del_tipo_de_cambio(client)),
             (test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion, lambda: test_el_tipo_de_activo_se_elige_se_cambia_se_quita_y_alimenta_la_distribucion(client)),
             (test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada, lambda: test_inversiones_en_vivo_valua_con_el_mercado_sin_guardar_nada(client)),
             (test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion, lambda: test_el_precio_de_mercado_se_guarda_en_la_moneda_de_la_posicion(client)),

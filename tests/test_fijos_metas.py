@@ -737,6 +737,38 @@ def test_borrar_una_meta_no_convierte_sus_depositos_en_gasto_ni_su_dinero_devuel
     assert balance_disponible_a_fecha(conn.cursor(), "2099-12-31") == 10000.0
 
 
+def test_exportar_avisa_que_un_fijo_hecho_a_mano_con_meta_se_borra_y_pierde_su_aporte():
+    conn = _bd()
+    meta = _meta(conn, 100000)
+    _presupuesto_con_tarjeta_a_meta(conn, meta)
+    _fijo(conn, meta, 250)   # «Ahorro»: hecho a mano, ligado a la meta, sin tarjeta
+    detalles = exportar_presupuesto_a_fijos_core(conn.cursor(), fecha_base=date(2026, 10, 1))["detalles"]
+    borrado = next(d for d in detalles if d["accion"] == "eliminado" and d["descripcion"] == "Ahorro")
+    assert "le aportaba a la meta «Emergencia»" in borrado["nota"] and "se pierde ese aporte" in borrado["nota"], borrado
+    # Un fijo sin meta se borra sin ese aviso
+    conn2 = _bd()
+    _fijo(conn2, None, 100)
+    sin = next(d for d in exportar_presupuesto_a_fijos_core(conn2.cursor(), fecha_base=date(2026, 10, 1))["detalles"] if d["accion"] == "eliminado")
+    assert not sin.get("nota"), sin
+
+
+def test_al_cumplirse_una_meta_su_tarjeta_del_presupuesto_queda_sin_meta():
+    from routers.apartados import MovimientoApartado, movimiento_apartado
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 500)
+    tarjeta = _presupuesto_con_tarjeta_a_meta(conn, meta)
+    assert _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta)[0]["apartado_id"] == meta
+    movimiento_apartado(meta, MovimientoApartado(monto=500, accion="depositar"), conn)   # la cumple
+    assert _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta)[0]["apartado_id"] is None, "la tarjeta seguía ligada a una meta cumplida"
+    # Otra meta sin cumplir no suelta a sus tarjetas
+    otra = _meta(conn, 100000, "Viaje")
+    conn.execute("UPDATE presupuesto_tarjetas SET apartado_id = ? WHERE id = ?", (otra, tarjeta))
+    conn.commit()
+    movimiento_apartado(otra, MovimientoApartado(monto=100, accion="depositar"), conn)
+    assert _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta)[0]["apartado_id"] == otra
+
+
 def test_la_vista_previa_de_exportar_avisa_cuando_quitaria_o_cambiaria_la_meta_de_un_fijo():
     conn = _bd()
     meta, otra = _meta(conn, 100000), _meta(conn, 100000, "Viaje")

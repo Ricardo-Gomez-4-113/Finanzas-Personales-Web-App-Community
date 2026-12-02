@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
 
-def consultar_precio_y_moneda_mercado(ticker: str):
+def consultar_precio_y_moneda_mercado(ticker: str, decimales: int = 2):
     ticker_clean = ticker.strip().upper()
     ticker_ruta = urllib.parse.quote(ticker_clean, safe="=^-.")
     urls = [
@@ -36,14 +36,16 @@ def consultar_precio_y_moneda_mercado(ticker: str):
                         precio = meta.get("regularMarketPrice")
                         moneda = (meta.get("currency") or ("MXN" if ticker_clean.endswith(".MX") else "USD")).upper()
                         if precio is not None:
-                            return round(float(precio), 2), moneda
+                            return round(float(precio), decimales), moneda
         except Exception:
             continue
     moneda_def = "MXN" if ticker_clean.endswith(".MX") else "USD"
     return None, moneda_def
 
 def consultar_precio_mercado(ticker: str) -> Optional[float]:
-    precio, _ = consultar_precio_y_moneda_mercado(ticker)
+    """Cotización con 6 decimales: es la que se usa para los tipos de cambio. Redondearla a 2 (como el precio de una acción) convertía un
+    EURUSD de 1.0856 en 1.09 y, al invertirlo, el euro salía a 0.9174 en lugar de 0.9211."""
+    precio, _ = consultar_precio_y_moneda_mercado(ticker, decimales=6)
     return precio
 
 
@@ -83,6 +85,7 @@ _CACHE_TASAS = {
     "datos": None,
     "expira_en": 0.0,
     "respaldo": ["MXN", "EUR"],  # monedas cuya tasa es la fija de respaldo y no una cotización
+    "obtenida_en": None,         # cuándo llegó por última vez una cotización real (None: nunca, solo respaldo)
 }
 
 _LOCK_TASAS = threading.Lock()
@@ -90,6 +93,12 @@ _LOCK_TASAS = threading.Lock()
 # Tipos de cambio de respaldo cuando no hay cotización en vivo ni caché (unidades por USD)
 TASA_MXN_RESPALDO = 18.40
 TASA_EUR_RESPALDO = 0.89
+
+def tasas_obtenidas_en():
+    """Momento (epoch) de la última cotización real de un tipo de cambio, o None si solo hay valores de respaldo. No es la hora de la consulta:
+    con la fuente caída, la tasa que se muestra puede tener horas y esto lo dice."""
+    return _CACHE_TASAS["obtenida_en"]
+
 
 def tasas_en_respaldo():
     """Monedas cuya tasa vigente es el valor fijo de respaldo y no una cotización real."""
@@ -125,6 +134,8 @@ def _refrescar_tasas_cambio():
 
     obtuvo_mxn = bool(precio_mxn and precio_mxn > 0)
     obtuvo_eur = bool(precio_eur and precio_eur > 0)
+    if obtuvo_mxn or obtuvo_eur:
+        _CACHE_TASAS["obtenida_en"] = ahora
     if obtuvo_mxn:
         tasas["MXN"] = round(precio_mxn, 4)
         respaldo = [m for m in respaldo if m != "MXN"]

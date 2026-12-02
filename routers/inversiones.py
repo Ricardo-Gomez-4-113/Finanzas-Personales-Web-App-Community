@@ -3,15 +3,16 @@
 from fastapi import APIRouter
 from fastapi import HTTPException, status, Depends, Query
 from pydantic import BaseModel, Field, field_validator
+import re
 import time
 from typing import Literal, Optional, Dict, Any
 import sqlite3
 
-from datetime import date
+from datetime import date, datetime
 
 from dinero import MONTO_MINIMO, a_centavos
 from finanzas_core import MONEDAS_SOPORTADAS, ahora_local, convertir, factores_desde_mxn, precio_en_moneda_de_la_posicion, valor_rendimiento, valorar_posiciones, validar_fecha_operativa
-from mercado import consultar_precio_y_moneda_mercado, buscar_tickers_mercado, obtener_tasas_cambio, tasas_en_respaldo, cotizar_varios, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
+from mercado import consultar_precio_y_moneda_mercado, buscar_tickers_mercado, obtener_tasas_cambio, tasas_en_respaldo, tasas_obtenidas_en, cotizar_varios, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
 from security import (
     verify_token,
     get_tenant_db
@@ -42,6 +43,25 @@ class InversionUpdate(BaseModel):
 
 TTL_EN_VIVO_SEG = 60
 _cache_en_vivo: Dict[str, Dict[str, tuple]] = {}  # db_name -> {ticker: (momento, (precio, moneda))}; solo cotizaciones logradas
+
+
+PATRON_TICKER = re.compile(r"^[A-Za-z0-9.\-=^]{1,15}$")   # el mismo que acepta InversionCreate
+MAX_CONSULTAS_MERCADO_POR_MINUTO = 30                      # por cuenta, entre cotizar y buscar: una cuenta no puede agotar la cuota con la que Yahoo atiende a todas
+MAX_LARGO_BUSQUEDA = 40
+_consultas_de_mercado: Dict[str, list] = {}
+
+
+def _contar_consulta_de_mercado(clave: str) -> None:
+    """Anota una salida real al mercado de esta cuenta y rechaza (429) pasado el tope por minuto. Lo que sale del caché no cuenta."""
+    ahora = time.monotonic()
+    ventana = [t for t in _consultas_de_mercado.get(clave, []) if ahora - t < 60]
+    if len(ventana) >= MAX_CONSULTAS_MERCADO_POR_MINUTO:
+        _consultas_de_mercado[clave] = ventana
+        raise HTTPException(status_code=429, detail="Demasiadas consultas de mercado seguidas. Espera un minuto e inténtalo de nuevo.")
+    ventana.append(ahora)
+    if len(_consultas_de_mercado) > 2000:
+        _consultas_de_mercado.clear()
+    _consultas_de_mercado[clave] = ventana
 
 
 def _cotizar_en_vivo_acotado(tickers, clave):
@@ -259,22 +279,44 @@ def sincronizar_precios(
     }
 
 @router.get("/api/inversiones/cotizar/{ticker}", summary="Cotización individual en tiempo real")
-def cotizar_ticker(ticker: str, _user: Dict[str, Any] = Depends(verify_token)):
-    precio, moneda = consultar_precio_y_moneda_mercado(ticker)
+def cotizar_ticker(ticker: str, user: Dict[str, Any] = Depends(verify_token)):
+    if not PATRON_TICKER.match(ticker):
+        raise HTTPException(status_code=422, detail="El ticker no es válido: usa de 1 a 15 letras, números o . - = ^ (por ejemplo VOO o WALMEX.MX).")
+    clave, simbolo = user["db_name"], ticker.upper()
+    guardadas = _cache_en_vivo.setdefault(clave, {})
+    previa = guardadas.get(simbolo)
+    if previa and time.monotonic() - previa[0] < TTL_EN_VIVO_SEG:
+        precio, moneda = previa[1]
+    else:
+        _contar_consulta_de_mercado(clave)
+        precio, moneda = consultar_precio_y_moneda_mercado(ticker)
+        if precio is not None:
+            guardadas[simbolo] = (time.monotonic(), (precio, moneda))
     if precio is None:
         raise HTTPException(status_code=404, detail=f"No se pudo consultar la cotización para {ticker.upper()}")
     moneda = _exigir_moneda_soportada(ticker.upper(), moneda)
     return {"ticker": ticker.upper(), "precio": precio, "moneda": moneda}
 
 @router.get("/api/inversiones/buscar", summary="Buscador predictivo de tickers")
-def api_buscar_ticker(q: str = "", _user: Dict[str, Any] = Depends(verify_token)):
+def api_buscar_ticker(q: str = "", user: Dict[str, Any] = Depends(verify_token)):
     if not q or len(q.strip()) < 1:
         return []
+    if len(q.strip()) > MAX_LARGO_BUSQUEDA:
+        raise HTTPException(status_code=422, detail=f"La búsqueda es demasiado larga (máximo {MAX_LARGO_BUSQUEDA} caracteres).")
+    _contar_consulta_de_mercado(user["db_name"])
     return buscar_tickers_mercado(q)
 
 # =============================================================================
 # TIPOS DE CAMBIO (ver mercado.py)
 # =============================================================================
+
+def _tasas_obtenidas_el() -> Optional[str]:
+    """Cuándo llegó la última cotización REAL de los tipos de cambio (hora de México), o None si solo hay valores de respaldo."""
+    epoch = tasas_obtenidas_en()
+    if epoch is None:
+        return None
+    return datetime.fromtimestamp(epoch, tz=ahora_local().tzinfo).strftime("%Y-%m-%d %H:%M:%S")
+
 
 @router.get("/api/tipo-cambio", summary="Consultar tipos de cambio vigentes")
 def get_tipo_cambio(_user: Dict[str, Any] = Depends(verify_token)):
@@ -284,7 +326,7 @@ def get_tipo_cambio(_user: Dict[str, Any] = Depends(verify_token)):
         "tasas": tasas,
         "factores_desde_mxn": factores_desde_mxn(tasas.get("MXN", TASA_MXN_RESPALDO), tasas.get("EUR", TASA_EUR_RESPALDO)),
         "en_respaldo": tasas_en_respaldo(),
-        "actualizado_en": ahora_local().strftime("%Y-%m-%d %H:%M:%S")
+        "actualizado_en": _tasas_obtenidas_el(),
     }
 
 @router.get("/api/public/tipo-cambio", summary="Consultar tipos de cambio públicos")
@@ -294,7 +336,7 @@ def get_tipo_cambio_publico():
     return {
         "base": "USD",
         "tasas": tasas,
-        "actualizado_en": ahora_local().strftime("%Y-%m-%d %H:%M:%S")
+        "actualizado_en": _tasas_obtenidas_el(),
     }
 
 

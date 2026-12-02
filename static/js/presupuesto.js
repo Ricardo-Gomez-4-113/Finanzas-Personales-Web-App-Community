@@ -92,7 +92,7 @@ function renderizarVistaPresupuesto(data) {
 function renderTotales(res) {
     const el = document.getElementById('lbl-pres-totales');
     if (!el) return;
-    el.innerHTML = `Ingreso ${montoMxnHTML(res.ingreso_total)} · Asignado ${montoMxnHTML(res.total_asignado_monto)} · Sin asignar ${montoMxnHTML(res.disponible_monto)}`;
+    el.innerHTML = `Ingreso ${montoMxnHTML(res.ingreso_total)} · Asignado ${montoMxnHTML(res.total_asignado_monto)} · Por asignar ${montoMxnHTML(res.disponible_monto)}`;
     el.classList.toggle('pres-totales-excedido', Boolean(res.excedido));
 }
 
@@ -160,7 +160,7 @@ function renderPagos(data) {
             ${renderDistribucionPago(u)}
             <div class="pres-pago-stats">
                 <span>Asignado: <strong>${montoMxnHTML(u.total_asignado)}</strong></span>
-                <span>Libre: <strong>${montoMxnHTML(u.libre)}</strong></span>
+                <span>Por asignar: <strong>${montoMxnHTML(u.libre)}</strong></span>
             </div>
             <div class="grid-presupuesto pres-pago-grid"></div>
             <button type="button" class="btn-secondary pres-pago-add">Añadir tarjeta a ${escapeHTML(nombre)}</button>

@@ -260,6 +260,9 @@ def actualizar_transaccion(id_transaccion: int, t: TransaccionUpdate, conn: sqli
     try:
         if trans["apartado_id"] is None:
             validar_edicion_transaccion(cursor, id_transaccion, nueva_fecha, nuevo_monto, nuevo_tipo)
+            # Un gasto que se edita hacia una fecha futura (o se agranda) también tiene que respetar el tope de lo comprometido del periodo
+            if nuevo_tipo == 'gasto' and (nueva_fecha != trans["fecha"] or a_centavos(nuevo_monto) != a_centavos(float(trans["monto"])) or trans["tipo"] != 'gasto'):
+                validar_comprometido_dentro_de_ingresos_fijos(conn, ahora_local().date(), nueva_fecha, nuevo_monto, excluir_movimiento_id=id_transaccion)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

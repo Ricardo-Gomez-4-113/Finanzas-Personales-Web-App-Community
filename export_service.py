@@ -18,7 +18,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.chart import PieChart, Reference
 from openpyxl.chart.label import DataLabelList
 from openpyxl.utils import get_column_letter
-from finanzas_core import ahora_local, convertir, deuda_pendiente, precio_en_moneda_de_la_posicion, valor_rendimiento
+from finanzas_core import TIPOS_ACTIVO, ahora_local, convertir, deuda_pendiente, precio_en_moneda_de_la_posicion, valor_rendimiento
 from mercado import obtener_tasas_cambio, tasas_en_respaldo, cotizar_varios, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
 
 def _como_texto(celda):
@@ -144,7 +144,8 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
             "valor_actual": val_mkt,
             "pnl": pnl,
             "pnl_porcentaje": pnl_pct,
-            "peso_porcentaje": 0.0
+            "peso_porcentaje": 0.0,
+            "tipo_activo": inv["tipo_activo"],
         })
 
     # PnL agregado de todo el portafolio
@@ -228,7 +229,8 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
     # Título principal del reporte y metadata
     ws1['A1'] = "REPORTE FINANCIERO Y PATRIMONIAL"
     ws1['A1'].font = font_title
-    ws1['A2'] = f"Emitido el: {fecha_hora_emision} | Moneda Base: {moneda_base} | Tipo de cambio: 1 USD ≈ ${tasa_usd_mxn:.2f} MXN"
+    aviso_tasa = " (valor aproximado de respaldo: no se pudo consultar el tipo de cambio)" if tasas_en_respaldo() else ""
+    ws1['A2'] = f"Emitido el: {fecha_hora_emision} | Moneda Base: {moneda_base} | Tipo de cambio: 1 USD ≈ ${tasa_usd_mxn:.2f} MXN{aviso_tasa}"
     ws1['A2'].font = font_subtitle
 
     # Sección 1.1: Indicadores Patrimoniales Principales
@@ -401,7 +403,10 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
 
     ws3['A1'] = "PORTAFOLIO DE INVERSIONES & ASSET ALLOCATION"
     ws3['A1'].font = font_title
-    ws3['A2'] = f"Cotizaciones en vivo al {fecha_hora_emision} | Moneda Base de Valuación: {moneda_base}"
+    sin_cotizar = len(filas_inv_raw) - len(actualizaciones_mkt)
+    estado_precios = (f"Cotizaciones del {fecha_hora_emision}" if sin_cotizar == 0
+                      else f"Cotizaciones del {fecha_hora_emision}; {sin_cotizar} de {len(filas_inv_raw)} posiciones no se pudieron cotizar y llevan su último precio guardado")
+    ws3['A2'] = f"{estado_precios} | Moneda Base de Valuación: {moneda_base}"
     ws3['A2'].font = font_subtitle
 
     headers_inv = [
@@ -414,7 +419,8 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
         f"Valor de Mercado ({moneda_base})",
         f"PnL Ganancia/Pérdida ({moneda_base})",
         "Rendimiento (%)",
-        "Peso en Portafolio (%)"
+        "Peso en Portafolio (%)",
+        "Tipo de activo"
     ]
 
     for col_idx, h in enumerate(headers_inv, start=1):
@@ -438,8 +444,9 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
             c_pnl = ws3.cell(row=idx, column=8, value=pos["pnl"])
             c_rend = ws3.cell(row=idx, column=9, value=pos["pnl_porcentaje"])
             c_peso = ws3.cell(row=idx, column=10, value=pos["peso_porcentaje"])
+            c_tipo = ws3.cell(row=idx, column=11, value=TIPOS_ACTIVO.get(pos["tipo_activo"], "Sin clasificar"))
 
-            for c in [c_tkr, c_mon, c_cant, c_prom, c_act, c_cap, c_val, c_pnl, c_rend, c_peso]:
+            for c in [c_tkr, c_mon, c_cant, c_prom, c_act, c_cap, c_val, c_pnl, c_rend, c_peso, c_tipo]:
                 c.border = border_thin
                 c.font = font_regular
                 if idx % 2 == 0:
@@ -456,6 +463,7 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
             c_pnl.alignment = align_right
             c_rend.alignment = align_center
             c_peso.alignment = align_center
+            c_tipo.alignment = align_center
 
             # Formatos de moneda y porcentaje contable
             c_cant.number_format = fmt_qty

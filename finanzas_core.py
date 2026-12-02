@@ -268,6 +268,8 @@ def cerrar_meta_si_cumplida(cursor: sqlite3.Cursor, apartado_id: int, fecha: str
     fijos = cursor.execute("SELECT id, descripcion FROM recurrentes WHERE apartado_id = ?", (apartado_id,)).fetchall()
     for fijo in fijos:
         cursor.execute("DELETE FROM recurrentes WHERE id = ?", (fijo["id"],))
+    # Las tarjetas del presupuesto ligadas a esa meta ya no tienen fijo que aporte: se sueltan (si no, la siguiente exportación recrearía un fijo ligado a una meta cumplida)
+    cursor.execute("UPDATE presupuesto_tarjetas SET apartado_id = NULL WHERE apartado_id = ?", (apartado_id,))
     nombre = nombre_en_aviso(meta["nombre"])
     texto = f"Completaste tu meta «{nombre}»: llegaste a {pesos_en_mensaje(float(meta['meta_monto']))}. ¡Felicidades!"
     if fijos:
@@ -1158,10 +1160,10 @@ def validar_limite_cargos_ventana(
             )
 
 
-def validar_comprometido_dentro_de_ingresos_fijos(conn: sqlite3.Connection, hoy: date, fecha_str: str, monto: float) -> None:
+def validar_comprometido_dentro_de_ingresos_fijos(conn: sqlite3.Connection, hoy: date, fecha_str: str, monto: float, excluir_movimiento_id: Optional[int] = None) -> None:
     """Un gasto registrado con fecha FUTURA dentro del periodo en curso se suma a lo ya comprometido (cargos programados y gastos con fecha futura): el total
     no puede superar los ingresos fijos de ese periodo (los ya recibidos más los que faltan). Solo aplica con un ingreso fijo y a fechas dentro del periodo
-    en curso; las de otros periodos se validan cuando les toque. Lanza ValueError."""
+    en curso; las de otros periodos se validan cuando les toque. Al EDITAR un gasto se pasa su id en `excluir_movimiento_id` para no contarlo dos veces. Lanza ValueError."""
     fecha = date.fromisoformat(fecha_str[:10])
     if fecha <= hoy:
         return
@@ -1177,8 +1179,8 @@ def validar_comprometido_dentro_de_ingresos_fijos(conn: sqlite3.Connection, hoy:
     ingresos_fijos_c = a_centavos(float(fijos_recibidos)) + a_centavos(p["ingresos"]["por_recibir"])
     programados_c = sum(a_centavos(e["monto"]) for e in p["eventos"] if e["fecha"] > hoy.isoformat())
     registrados_c = a_centavos(float(conn.execute(
-        "SELECT COALESCE(SUM(monto), 0) / 100.0 FROM transacciones WHERE tipo = 'gasto' AND substr(fecha, 1, 10) > ? AND substr(fecha, 1, 10) <= ?",
-        (hoy.isoformat(), p["fin"])).fetchone()[0]))
+        "SELECT COALESCE(SUM(monto), 0) / 100.0 FROM transacciones WHERE tipo = 'gasto' AND substr(fecha, 1, 10) > ? AND substr(fecha, 1, 10) <= ? AND id != ?",
+        (hoy.isoformat(), p["fin"], excluir_movimiento_id if excluir_movimiento_id is not None else -1)).fetchone()[0]))
     comprometido_c = programados_c + registrados_c + a_centavos(monto)
     if comprometido_c - ingresos_fijos_c > 1:
         raise ValueError(
@@ -1810,9 +1812,15 @@ def exportar_presupuesto_a_fijos_core(
     for sobrante in libres:
         cursor.execute("DELETE FROM recurrentes WHERE id = ?", (sobrante["id"],))
         eliminados += 1
+        nota = _nota_de_fijo(sobrante)
+        if sobrante["apartado_id"] is not None:
+            meta = cursor.execute("SELECT nombre FROM apartados WHERE id = ?", (sobrante["apartado_id"],)).fetchone()
+            if meta:
+                aviso_meta = f"le aportaba a la meta «{meta['nombre']}»: se pierde ese aporte automático"
+                nota = f"{nota} · {aviso_meta}" if nota else aviso_meta
         detalles.append({"descripcion": sobrante["descripcion"], "tipo": sobrante["tipo"], "monto": float(sobrante["monto"]),
                          "frecuencia": sobrante["frecuencia"], "accion": "eliminado",
-                         "origen": _origen_de_fijo(sobrante), "nota": _nota_de_fijo(sobrante)})
+                         "origen": _origen_de_fijo(sobrante), "nota": nota})
 
     return {
         "frecuencia": frecuencia,

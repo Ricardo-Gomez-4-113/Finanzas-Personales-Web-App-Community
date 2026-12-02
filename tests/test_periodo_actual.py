@@ -14,6 +14,9 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 os.environ.setdefault("JWT_SECRET_KEY", "k" * 48)
 
+os.environ["FINANZAS_MODO_PRUEBA"] = "1"   # el reloj fijo de las rutas (ahora_local) coincide con HOY
+os.environ["FINANZAS_HOY"] = "2026-12-05T10:00:00"
+
 from database import apply_lazy_migrations, configure_sqlite_pragmas  # noqa: E402
 from dinero import a_centavos, fabrica_filas  # noqa: E402
 from finanzas_core import (  # noqa: E402
@@ -138,6 +141,37 @@ def test_el_desglose_del_periodo_suma_con_el_libre_aunque_haya_gastos_normales_y
     d = fijos_por_periodo(conn, HOY, 1)["periodos"][0]["totales"]["desglose"]
     assert d["normales"] == 300.0 and d["metas"] == 1000.0, d
     assert round(p["ingresos"]["total"] - d["fijos"] - d["msi"] - d["normales"] - d["metas"], 2) == d["libre"] == p["remanente"], (p["ingresos"], d)
+
+
+def test_editar_un_gasto_hacia_el_futuro_tambien_respeta_el_tope_y_no_se_cuenta_dos_veces():
+    from fastapi import HTTPException
+    from routers.movimientos import TransaccionUpdate, actualizar_transaccion
+    conn = _bd()
+    fin = _fin_del_periodo(conn)
+    _agregar(conn, fin, 6000, "gasto", "Comprometido")
+    futuro = conn.execute("SELECT id FROM transacciones WHERE descripcion = 'Comprometido'").fetchone()["id"]
+    hoy_gasto = conn.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id, descripcion, rubro) VALUES ('2026-12-05', ?, 'gasto', 1, 'De hoy', 'normales') RETURNING id", (a_centavos(500),)).fetchone()["id"]
+    conn.commit()
+    # Subir el gasto futuro a 9,000 cabe (10,000 de ingresos fijos): el mismo gasto no se cuenta dos veces
+    actualizar_transaccion(futuro, TransaccionUpdate(monto=9000), conn)
+    # A 10,500 ya no cabe
+    try:
+        actualizar_transaccion(futuro, TransaccionUpdate(monto=10500), conn)
+    except HTTPException as error:
+        assert error.status_code == 422 and "ingresos fijos del periodo" in error.detail, error.detail
+    else:
+        raise AssertionError("dejó comprometer más de lo que ingresan los fijos al editar")
+    # Mover un gasto de hoy al futuro suma a lo comprometido: 9,000 + 2,000 > 10,000
+    conn.execute("UPDATE transacciones SET monto = ? WHERE id = ?", (a_centavos(2000), hoy_gasto))
+    conn.commit()
+    try:
+        actualizar_transaccion(hoy_gasto, TransaccionUpdate(fecha=fin), conn)
+    except HTTPException as error:
+        assert error.status_code == 422, error.detail
+    else:
+        raise AssertionError("un gasto de hoy movido al futuro se saltó el tope")
+    # Cambiar solo la descripción nunca se bloquea por el tope
+    actualizar_transaccion(futuro, TransaccionUpdate(descripcion="Renombrado"), conn)
 
 
 if __name__ == "__main__":
