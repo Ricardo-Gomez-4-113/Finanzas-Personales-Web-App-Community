@@ -792,6 +792,83 @@ def test_la_vista_previa_de_exportar_avisa_cuando_quitaria_o_cambiaria_la_meta_d
     assert "nota" not in nota()
 
 
+def test_sacar_de_meta_rechaza_un_retiro_y_un_gasto_suelto_sin_tocar_nada():
+    """`tipo != 'gasto'` y `apartado_id is None` son las dos guardas que impiden inventar dinero: un retiro de meta no vuelve a bajar la meta."""
+    from routers.movimientos import SacarDeMeta, sacar_movimiento_de_meta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 100000)
+    conn.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (a_centavos(800), meta))
+    retiro = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, apartado_id, rubro) VALUES ('2026-02-05', ?, 'ingreso', 1, ?, 'metas') RETURNING id",
+                    a_centavos(200), meta)[0]["id"]
+    suelto = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, rubro) VALUES ('2026-02-06', ?, 'gasto', 1, 'normales') RETURNING id", a_centavos(50))[0]["id"]
+    conn.commit()
+    antes = [dict(f) for f in _filas(conn, "SELECT * FROM transacciones ORDER BY id")]
+    for id_ in (retiro, suelto):
+        try:
+            sacar_movimiento_de_meta(id_, SacarDeMeta(), conn)
+        except HTTPException as error:
+            assert error.status_code == 400 and "aportación a una meta" in error.detail, error.detail
+        else:
+            raise AssertionError("se aceptó sacar de una meta algo que no es una aportación")
+    assert [dict(f) for f in _filas(conn, "SELECT * FROM transacciones ORDER BY id")] == antes and _guardado(conn, meta) == 800.0
+
+
+def test_pasar_y_sacar_de_una_meta_suben_la_version_y_respetan_la_que_vio_la_pantalla():
+    from routers.movimientos import PasarAMeta, SacarDeMeta, pasar_movimiento_a_meta, sacar_movimiento_de_meta
+    conn = _bd()
+    _ingreso(conn, 100000)
+    meta = _meta(conn, 100000)
+    _fijo_id, cargo = _cargo_de_fijo_sin_meta(conn, 500.0)
+    version = lambda: _filas(conn, "SELECT version FROM transacciones WHERE id = ?", cargo)[0]["version"]
+    v0 = version()
+    try:
+        pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta, version_esperada=v0 + 7), conn)
+    except HTTPException as error:
+        assert error.status_code == 409, error.detail
+    else:
+        raise AssertionError("pasó un movimiento que otra pestaña ya había cambiado")
+    assert version() == v0 and _guardado(conn, meta) == 0.0
+    pasar_movimiento_a_meta(cargo, PasarAMeta(apartado_id=meta, version_esperada=v0), conn)
+    assert version() == v0 + 1 and _guardado(conn, meta) == 500.0
+    try:
+        sacar_movimiento_de_meta(cargo, SacarDeMeta(version_esperada=v0), conn)   # la versión vieja
+    except HTTPException as error:
+        assert error.status_code == 409, error.detail
+    else:
+        raise AssertionError("sacó de la meta con una versión vieja")
+    assert version() == v0 + 1 and _guardado(conn, meta) == 500.0
+    sacar_movimiento_de_meta(cargo, SacarDeMeta(version_esperada=v0 + 1), conn)
+    assert version() == v0 + 2 and _guardado(conn, meta) == 0.0
+
+
+def test_ligar_la_tarjeta_a_una_meta_no_toca_cuotas_msi_ni_ingresos_ni_tarjetas_msi():
+    from finanzas_core import sincronizar_meta_de_tarjeta
+    conn = _bd()
+    meta = _meta(conn, 100000)
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, porcentaje, unidad_orden) VALUES ('Casa', 30, 1)")
+    tarjeta = _filas(conn, "SELECT id FROM presupuesto_tarjetas WHERE nombre = 'Casa'")[0]["id"]
+    def fijo(nombre, tipo, **extra):
+        campos = dict(descripcion=nombre, tipo=tipo, monto=a_centavos(100), frecuencia="mensual", dia=1, proxima_fecha="2026-03-01", categoria_id=1, activo=1, presupuesto_tarjeta_id=tarjeta)
+        campos.update(extra)
+        conn.execute(f"INSERT INTO recurrentes ({', '.join(campos)}) VALUES ({', '.join('?' for _ in campos)})", tuple(campos.values()))
+        return _filas(conn, "SELECT id FROM recurrentes WHERE descripcion = ?", nombre)[0]["id"]
+    normal = fijo("Renta", "gasto")
+    msi = fijo("Tablet", "gasto", monto_total=a_centavos(300), total_cuotas=3, cuotas_generadas=0)
+    ingreso = fijo("Bono", "ingreso")
+    conn.commit()
+    assert sincronizar_meta_de_tarjeta(conn.cursor(), tarjeta, meta) == 1   # solo «Renta»
+    conn.commit()
+    asignada = {f["descripcion"]: f["apartado_id"] for f in _filas(conn, "SELECT descripcion, apartado_id FROM recurrentes")}
+    assert asignada == {"Renta": meta, "Tablet": None, "Bono": None}, asignada
+    assert normal and msi and ingreso
+    # Una tarjeta de compras a meses no se liga a una meta: ni ella ni nada de lo suyo cambia
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, porcentaje, unidad_orden, tipo) VALUES ('Meses', 10, 1, 'msi')")
+    tarjeta_msi = _filas(conn, "SELECT id FROM presupuesto_tarjetas WHERE nombre = 'Meses'")[0]["id"]
+    assert sincronizar_meta_de_tarjeta(conn.cursor(), tarjeta_msi, meta) == 0
+    assert _filas(conn, "SELECT apartado_id FROM presupuesto_tarjetas WHERE id = ?", tarjeta_msi)[0]["apartado_id"] is None
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import descubrir, ejecutar
