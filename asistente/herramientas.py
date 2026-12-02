@@ -216,7 +216,7 @@ class Herramientas:
     def _simular_compra(self, ticker, cantidad, tipo_activo=None):
         """La cuenta de una compra hipotética, hecha aquí y no por el modelo: precio de mercado de ahora convertido a pesos, costo, lo que
         hay libre hasta el próximo cobro y lo que quedaría. No escribe nada ni mueve el saldo (las inversiones son una calculadora)."""
-        from finanzas_core import convertir
+        from finanzas_core import convertir, costo_de_compra_en_centavos, efectivo_tras_la_compra
         if not isinstance(ticker, str) or not re.fullmatch(r"[A-Za-z0-9.\-^=]{1,20}", ticker.strip()):
             raise _ArgumentoInvalido("ticker debe ser un símbolo de bolsa, por ejemplo VUAAN.MX.")
         if isinstance(cantidad, bool) or not isinstance(cantidad, (int, float)) or not 0 < cantidad <= 1e7:
@@ -231,9 +231,9 @@ class Herramientas:
         tasas = cambio.get("tasas") or {}
         precio_mxn = convertir(precio, moneda, "MXN", float(tasas["MXN"]), float(tasas["EUR"]) if tasas.get("EUR") else None)
         periodo = self._api("/api/resumen", {"moneda_base": "MXN"}).get("periodo") or {}
-        costo_c = round(round(precio_mxn * 100) * cantidad)               # centavos: lo que se muestra es lo que se suma
-        libre_c = round(float(periodo.get("libre", 0)) * 100)
-        queda_c = libre_c - costo_c
+        costo_c = costo_de_compra_en_centavos(precio_mxn, cantidad)        # centavos: lo que se muestra es lo que se suma
+        efectivo = efectivo_tras_la_compra(periodo.get("libre", 0), costo_c)
+        libre_c, queda_c = efectivo["libre_centavos"], efectivo["queda_centavos"]
         resultado = {
             "ticker": simbolo, "cantidad": cantidad,
             "precio_por_titulo": {"monto": round(precio, 2), "moneda": moneda},
@@ -241,13 +241,13 @@ class Herramientas:
             "costo_mxn": costo_c / 100,
             "libre_hasta_el_cobro_mxn": libre_c / 100,
             "queda_despues_mxn": queda_c / 100,
-            "alcanza": queda_c >= 0,
+            "alcanza": efectivo["alcanza"],
             "proximo_cobro": {"fecha": periodo.get("fin"), "descripcion": (periodo.get("cobro") or {}).get("descripcion"),
                               "monto_mxn": (periodo.get("cobro") or {}).get("monto")},
             "aviso": "Es una simulación: no se registra nada. Las inversiones son una calculadora y no mueven el saldo de la app; esto solo muestra cuánto efectivo se necesitaría.",
         }
-        if queda_c < 0:
-            resultado["faltan_mxn"] = -queda_c / 100
+        if not efectivo["alcanza"]:
+            resultado["faltan_mxn"] = efectivo["faltan_centavos"] / 100
         resultado["portafolio"] = self._pesos_tras_la_compra(simbolo, costo_c, tipo_activo)
         if cambio.get("en_respaldo") and moneda != "MXN":
             resultado["aviso_tipo_de_cambio"] = "El tipo de cambio no se pudo consultar ahora: el costo en pesos usa un valor aproximado de respaldo."
@@ -260,46 +260,20 @@ class Herramientas:
             cartera, en_vivo = self._api("/api/inversiones", {"moneda_base": "MXN", "en_vivo": "true"}), True
         except _ArgumentoInvalido:
             cartera, en_vivo = self._api("/api/inversiones", {"moneda_base": "MXN"}), False
-        from finanzas_core import SIN_CLASIFICAR, TIPOS_ACTIVO
+        from finanzas_core import TIPOS_ACTIVO, pesos_tras_la_compra
         antes, tipo_de = {}, {}
         for p in cartera.get("posiciones", []):
             t = str(p["ticker"]).upper()
             antes[t] = antes.get(t, 0) + round(float(p["valor_actual"]) * 100)
             tipo_de[t] = p.get("tipo_activo") if p.get("tipo_activo") in TIPOS_ACTIVO else None
-        if not tipo_de.get(simbolo):
-            tipo_de[simbolo] = tipo_nuevo   # un valor nuevo o sin clasificar: solo se clasifica si la persona dijo su tipo
-        despues = dict(antes)
-        despues[simbolo] = despues.get(simbolo, 0) + costo_c
-        total_antes, total_despues = sum(antes.values()), sum(despues.values())
-
-        def peso(valor, total):
-            return round(valor / total * 100, 2) if total > 0 else 0.0
-        filas = [{"ticker": t, "peso_antes_pct": peso(antes.get(t, 0), total_antes), "peso_despues_pct": peso(v, total_despues),
-                  "cambio_en_puntos": round(peso(v, total_despues) - peso(antes.get(t, 0), total_antes), 2),
-                  "valor_despues_mxn": v / 100, "es_la_compra": t == simbolo, "ya_la_tenia": t in antes}
-                 for t, v in despues.items()]
-        filas.sort(key=lambda f: (-f["peso_despues_pct"], f["ticker"]))
-
-        def por(valores):
-            acumulado = {}
-            for t, v in valores.items():
-                clase = tipo_de.get(t) or SIN_CLASIFICAR
-                acumulado[clase] = acumulado.get(clase, 0) + v
-            return acumulado
-        clases_antes, clases_despues = por(antes), por(despues)
-        por_tipo = [{"tipo": c, "etiqueta": TIPOS_ACTIVO.get(c, "Sin clasificar"),
-                     "peso_antes_pct": peso(clases_antes.get(c, 0), total_antes), "peso_despues_pct": peso(clases_despues.get(c, 0), total_despues),
-                     "cambio_en_puntos": round(peso(clases_despues.get(c, 0), total_despues) - peso(clases_antes.get(c, 0), total_antes), 2),
-                     "posiciones": sorted(t for t in despues if (tipo_de.get(t) or SIN_CLASIFICAR) == c)}
-                    for c in set(clases_antes) | set(clases_despues)]
-        por_tipo.sort(key=lambda f: (-f["peso_despues_pct"], f["etiqueta"]))
-        sin_clasificar = sorted(t for t in despues if not tipo_de.get(t))
+        r = pesos_tras_la_compra(antes, tipo_de, simbolo, costo_c, tipo_nuevo)
+        sin_clasificar = r["sin_clasificar"]
         return {
-            "valor_antes_mxn": total_antes / 100, "valor_despues_mxn": total_despues / 100,
+            "valor_antes_mxn": r["valor_antes_centavos"] / 100, "valor_despues_mxn": r["valor_despues_centavos"] / 100,
             "valuado_con": "precios de mercado de ahora" if en_vivo else "precios guardados (pueden estar viejos)",
             "sin_cotizar": cartera.get("sin_cotizar", []) if en_vivo else [],
-            "posiciones": filas,
-            "por_tipo": por_tipo,
+            "posiciones": r["posiciones"],
+            "por_tipo": r["por_tipo"],
             "sin_clasificar": sin_clasificar,
             "nota": ("Los pesos por tipo salen del tipo de activo que la persona eligió en cada posición. " + (
                 f"Sin tipo registrado: {', '.join(sin_clasificar)}. No inventes su tipo; dile que puede elegirlo en la app (Inversiones, editar posición) "

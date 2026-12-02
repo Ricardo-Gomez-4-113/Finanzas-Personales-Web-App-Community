@@ -896,6 +896,29 @@ def test_exportar_sin_ingreso_no_crea_nomina_omite_tarjetas_de_cero_y_una_msi_co
     assert [i["monto"] for i in ingresos] == [30000.0]
 
 
+def test_borrar_un_deposito_con_un_retiro_posterior_se_rechaza_aunque_el_saldo_de_hoy_alcance():
+    from routers.movimientos import eliminar_transaccion
+    conn = _bd()
+    _ingreso(conn, 100000, "2026-01-01")
+    meta = _meta(conn, 100000)
+    ids = {}
+    for etiqueta, fecha, tipo, monto in (("dep1", "2026-01-05", "gasto", 1000), ("ret", "2026-02-05", "ingreso", 800), ("dep2", "2026-03-05", "gasto", 1000)):
+        ids[etiqueta] = _filas(conn, "INSERT INTO transacciones (fecha, monto, tipo, categoria_id, apartado_id, rubro) VALUES (?, ?, ?, 1, ?, 'metas') RETURNING id",
+                               fecha, a_centavos(monto), tipo, meta)[0]["id"]
+    conn.execute("UPDATE apartados SET monto_actual = ? WHERE id = ?", (a_centavos(1200), meta))   # 1000 - 800 + 1000
+    conn.commit()
+    borrar = lambda id_: eliminar_transaccion(id_, conn, False, "eliminar")
+    try:
+        borrar(ids["dep1"])
+    except HTTPException as error:
+        assert error.status_code == 422 and "retiró dinero después" in error.detail, error.detail
+    else:
+        raise AssertionError("se borró un depósito que dejaba la meta en negativo en febrero")
+    assert _guardado(conn, meta) == 1200.0 and len(_filas(conn, "SELECT id FROM transacciones WHERE apartado_id = ?", meta)) == 3
+    borrar(ids["dep2"])   # el último depósito sí: la historia queda 1000, 200
+    assert _guardado(conn, meta) == 200.0
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import descubrir, ejecutar

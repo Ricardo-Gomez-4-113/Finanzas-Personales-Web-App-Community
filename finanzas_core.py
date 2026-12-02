@@ -64,15 +64,69 @@ def asignacion_por_tipo(posiciones: Iterable[Any]) -> list:
         if p.get("ticker"):
             fila["tickers"].append(p["ticker"])
     total = sum(f["centavos"] for f in por_tipo.values())
+    tipos = list(por_tipo)
+    # Los pesos se reparten por centavos (resto mayor): suman exactamente 100.00 y la gráfica no queda en 99.99
+    pesos = repartir_en_centavos(100.0, [por_tipo[t]["centavos"] / total * 100 for t in tipos]) if total > 0 else [0.0] * len(tipos)
     filas = [{
         "tipo": tipo,
         "etiqueta": TIPOS_ACTIVO.get(tipo, ETIQUETA_SIN_CLASIFICAR),
-        "valor": f["centavos"] / 100,
-        "peso_porcentaje": round(f["centavos"] / total * 100, 2) if total > 0 else 0.0,
-        "tickers": f["tickers"],
-    } for tipo, f in por_tipo.items()]
+        "valor": por_tipo[tipo]["centavos"] / 100,
+        "peso_porcentaje": peso,
+        "tickers": por_tipo[tipo]["tickers"],
+    } for tipo, peso in zip(tipos, pesos)]
     filas.sort(key=lambda f: (-f["peso_porcentaje"], f["etiqueta"]))
     return filas
+
+
+def costo_de_compra_en_centavos(precio_mxn: float, cantidad: float) -> int:
+    """Costo en centavos de comprar `cantidad` títulos a `precio_mxn` cada uno: el precio unitario se redondea al centavo primero, para que
+    lo que se muestra por título multiplicado por la cantidad sea lo que se suma."""
+    return round(round(precio_mxn * 100) * cantidad)
+
+
+def efectivo_tras_la_compra(libre_mxn: float, costo_centavos: int) -> Dict[str, Any]:
+    """Cuánto queda del efectivo libre hasta el cobro después de gastar `costo_centavos`. Todo en centavos enteros."""
+    libre_c = round(float(libre_mxn) * 100)
+    queda_c = libre_c - int(costo_centavos)
+    return {"libre_centavos": libre_c, "queda_centavos": queda_c, "alcanza": queda_c >= 0, "faltan_centavos": max(0, -queda_c)}
+
+
+def pesos_tras_la_compra(valores_antes: Dict[str, int], tipos: Dict[str, Optional[str]], simbolo: str, costo_centavos: int,
+                         tipo_nuevo: Optional[str] = None) -> Dict[str, Any]:
+    """Peso de cada posición y de cada tipo de activo antes y después de comprar por `costo_centavos` de `simbolo` (nueva o ya tenida).
+    `valores_antes` va en centavos por ticker; `tipos`, el tipo de activo por ticker (None = sin clasificar). Solo se clasifica el valor
+    nuevo si la persona dijo su tipo. Los pesos van redondeados a 2 decimales (suman 100 con una tolerancia de un centésimo por renglón)."""
+    tipo_de = {t: (v if v in TIPOS_ACTIVO else None) for t, v in tipos.items()}
+    if not tipo_de.get(simbolo):
+        tipo_de[simbolo] = tipo_nuevo if tipo_nuevo in TIPOS_ACTIVO else None
+    antes = dict(valores_antes)
+    despues = dict(antes)
+    despues[simbolo] = despues.get(simbolo, 0) + costo_centavos
+    total_antes, total_despues = sum(antes.values()), sum(despues.values())
+
+    def peso(valor, total):
+        return round(valor / total * 100, 2) if total > 0 else 0.0
+    filas = [{"ticker": t, "peso_antes_pct": peso(antes.get(t, 0), total_antes), "peso_despues_pct": peso(v, total_despues),
+              "cambio_en_puntos": round(peso(v, total_despues) - peso(antes.get(t, 0), total_antes), 2),
+              "valor_despues_mxn": v / 100, "es_la_compra": t == simbolo, "ya_la_tenia": t in antes}
+             for t, v in despues.items()]
+    filas.sort(key=lambda f: (-f["peso_despues_pct"], f["ticker"]))
+
+    def por(valores):
+        acumulado: Dict[str, int] = {}
+        for t, v in valores.items():
+            clase = tipo_de.get(t) or SIN_CLASIFICAR
+            acumulado[clase] = acumulado.get(clase, 0) + v
+        return acumulado
+    clases_antes, clases_despues = por(antes), por(despues)
+    por_tipo = [{"tipo": c, "etiqueta": TIPOS_ACTIVO.get(c, ETIQUETA_SIN_CLASIFICAR),
+                 "peso_antes_pct": peso(clases_antes.get(c, 0), total_antes), "peso_despues_pct": peso(clases_despues.get(c, 0), total_despues),
+                 "cambio_en_puntos": round(peso(clases_despues.get(c, 0), total_despues) - peso(clases_antes.get(c, 0), total_antes), 2),
+                 "posiciones": sorted(t for t in despues if (tipo_de.get(t) or SIN_CLASIFICAR) == c)}
+                for c in set(clases_antes) | set(clases_despues)]
+    por_tipo.sort(key=lambda f: (-f["peso_despues_pct"], f["etiqueta"]))
+    return {"valor_antes_centavos": total_antes, "valor_despues_centavos": total_despues, "posiciones": filas, "por_tipo": por_tipo,
+            "sin_clasificar": sorted(t for t in despues if not tipo_de.get(t))}
 
 
 def _tasa_valida(tasa) -> bool:
@@ -2435,11 +2489,9 @@ def calcular_resumen(conn: sqlite3.Connection, moneda_base: str, tasa_usd_mxn: f
     cursor.execute("SELECT SUM(monto_actual) / 100.0 as total FROM apartados")
     apartados = cursor.fetchone()["total"] or 0.0
 
-    filas_inv = cursor.execute("SELECT cantidad, precio_actual, moneda FROM inversiones").fetchall()
-    inversiones_total = 0.0
-    for inv in filas_inv:
-        val = float(inv["cantidad"]) * float(inv["precio_actual"])
-        inversiones_total += convertir(val, (inv["moneda"] or "USD").upper(), moneda_base_upper, tasa_usd_mxn, tasa_usd_eur)
+    # Una sola fórmula para valuar el portafolio (la misma de la pestaña Inversiones): si el resumen sumara de otra forma, diferiría unos centavos
+    filas_inv = cursor.execute("SELECT ticker, cantidad, precio_promedio, precio_actual, moneda FROM inversiones").fetchall()
+    inversiones_total = valorar_posiciones(filas_inv, moneda_base_upper, tasa_usd_mxn, tasa_usd_eur)["resumen"]["total_valor_actual"]
 
     # Pausadas incluidas: una compra a meses pausada sigue debiéndose
     deuda_msi = sum(deuda_pendiente(r) for r in cursor.execute("SELECT * FROM recurrentes").fetchall())

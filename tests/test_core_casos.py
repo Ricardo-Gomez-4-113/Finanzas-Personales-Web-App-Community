@@ -621,6 +621,34 @@ def test_distribucion_asimetrica_reparte_por_porcentaje_o_por_proporcion_y_una_p
     assert [p["dia"] for p in sin_nada] == [None, None], sin_nada
 
 
+def test_la_simulacion_de_compra_redondea_el_precio_unitario_y_dice_si_alcanza():
+    assert core.costo_de_compra_en_centavos(9.994, 3) == 2997, "el precio de un título se redondea al centavo y luego se multiplica"
+    assert core.costo_de_compra_en_centavos(100.0, 2.5) == 25000
+    assert core.efectivo_tras_la_compra(1000.0, 61000) == {"libre_centavos": 100000, "queda_centavos": 39000, "alcanza": True, "faltan_centavos": 0}
+    assert core.efectivo_tras_la_compra(1000.0, 100000)["alcanza"] is True, "justo lo que hay sí alcanza"
+    assert core.efectivo_tras_la_compra(1000.0, 150000) == {"libre_centavos": 100000, "queda_centavos": -50000, "alcanza": False, "faltan_centavos": 50000}
+
+
+def test_los_pesos_despues_de_comprar_mueven_la_posicion_y_su_tipo():
+    antes = {"VOO": 70000, "VAGUN": 30000}
+    tipos = {"VOO": "acciones", "VAGUN": "bonos"}
+    r = core.pesos_tras_la_compra(antes, tipos, "VOO", 10000)
+    assert (r["valor_antes_centavos"], r["valor_despues_centavos"]) == (100000, 110000)
+    voo, vagun = r["posiciones"]
+    assert (voo["ticker"], voo["peso_antes_pct"], voo["peso_despues_pct"], voo["cambio_en_puntos"], voo["ya_la_tenia"], voo["es_la_compra"]) == ("VOO", 70.0, 72.73, 2.73, True, True)
+    assert (vagun["peso_antes_pct"], vagun["peso_despues_pct"], vagun["cambio_en_puntos"]) == (30.0, 27.27, -2.73)
+    assert [(f["tipo"], f["peso_despues_pct"]) for f in r["por_tipo"]] == [("acciones", 72.73), ("bonos", 27.27)]
+    assert r["sin_clasificar"] == []
+    # Un valor nuevo solo se clasifica si la persona dijo su tipo; si no, queda sin clasificar y se avisa
+    nuevo = core.pesos_tras_la_compra(antes, tipos, "BTC", 25000, "cripto")
+    assert {f["tipo"]: f["peso_despues_pct"] for f in nuevo["por_tipo"]} == {"acciones": 56.0, "bonos": 24.0, "cripto": 20.0} and nuevo["sin_clasificar"] == []
+    sin_tipo = core.pesos_tras_la_compra(antes, tipos, "BTC", 25000)
+    assert sin_tipo["sin_clasificar"] == ["BTC"] and any(f["tipo"] == "sin_clasificar" for f in sin_tipo["por_tipo"])
+    assert core.pesos_tras_la_compra(antes, tipos, "BTC", 25000, "inventado")["sin_clasificar"] == ["BTC"], "un tipo desconocido no se acepta"
+    vacia = core.pesos_tras_la_compra({}, {}, "VOO", 50000, "acciones")
+    assert vacia["posiciones"][0]["peso_antes_pct"] == 0.0 and vacia["posiciones"][0]["peso_despues_pct"] == 100.0
+
+
 def _todas():
     return [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
 

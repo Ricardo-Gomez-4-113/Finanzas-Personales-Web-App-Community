@@ -326,6 +326,194 @@ def propiedad_ninguna_operacion_validada_deja_el_saldo_negativo_en_ninguna_fecha
         revisar()
 
 
+# ---------- auditoría de diciembre (Fase 5): periodos, MSI, portafolio, reparto, ventanas, metas ----------
+
+@st.composite
+def escenario_de_periodos(draw):
+    movs = draw(st.lists(st.tuples(st.dates(min_value=date(2026, 6, 1), max_value=date(2027, 6, 30)), st.sampled_from(["ingreso", "gasto"]),
+                                   st.integers(min_value=1, max_value=10**7)), max_size=15))
+    ingreso = draw(st.one_of(st.none(), st.tuples(st.sampled_from(FRECUENCIAS), st.integers(min_value=1, max_value=31),
+                                                  st.dates(min_value=date(2026, 6, 1), max_value=date(2027, 3, 1)))))
+    hoy = draw(st.dates(min_value=date(2026, 8, 1), max_value=date(2027, 5, 31)))
+    n = draw(st.integers(min_value=1, max_value=8))
+    return movs, ingreso, hoy, n
+
+
+@settings(parent=AJUSTES, max_examples=300)
+@given(escenario_de_periodos())
+def propiedad_los_periodos_encadenan_cruzan_el_ano_y_el_actual_contiene_hoy(esc):
+    movs, ingreso, hoy, n = esc
+    conn = _bd()
+    for f, tipo, c in movs:
+        conn.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id) VALUES (?, ?, ?, 1)", (f.isoformat(), c, tipo))
+    if ingreso:
+        frecuencia, dia, prox = ingreso
+        if frecuencia == "mensual":
+            prox = prox.replace(day=min(dia, calendar.monthrange(prox.year, prox.month)[1]))
+        _alta_fijo(conn, "ingreso", 100000, frecuencia, dia, prox)
+    conn.commit()
+    periodos = core.calcular_periodos(conn, hoy, n)["periodos"]
+    assert len(periodos) == n
+    assert periodos[0]["inicio"] <= hoy.isoformat() <= periodos[0]["fin"], (hoy, periodos[0])
+    assert [p["en_curso"] for p in periodos] == [True] + [False] * (n - 1)
+    for i, p in enumerate(periodos):
+        assert round(p["saldo_inicial"] + p["remanente"], 2) == p["saldo_final"], p
+        assert p["inicio"] <= p["fin"]
+        if i:
+            assert p["saldo_inicial"] == periodos[i - 1]["saldo_final"]
+            assert date.fromisoformat(p["inicio"]) == date.fromisoformat(periodos[i - 1]["fin"]) + timedelta(days=1), (periodos[i - 1], p)
+    fijos = core.fijos_por_periodo(conn, hoy, min(n, 3))["periodos"]
+    for anterior, siguiente in zip(fijos, fijos[1:]):
+        assert anterior["totales"]["saldo_al_cierre"] == siguiente["totales"]["saldo_inicial"]
+    for p in fijos:
+        assert round(p["totales"]["saldo_inicial"] + p["totales"]["libre"], 2) == p["totales"]["saldo_al_cierre"], p["totales"]
+
+
+@settings(parent=AJUSTES, max_examples=300)
+@given(st.integers(min_value=2, max_value=24), st.integers(min_value=200, max_value=10**8), st.sampled_from(FRECUENCIAS),
+       st.dates(min_value=date(2026, 1, 1), max_value=date(2027, 12, 31)), st.data())
+def propiedad_una_msi_programa_exactamente_sus_cuotas_restantes(meses, total_c, frecuencia, inicio, data):
+    generadas = data.draw(st.integers(min_value=0, max_value=meses - 1))
+    cuota_c = total_c // meses
+    if cuota_c < 1:
+        return
+    fila = {"frecuencia": frecuencia, "dia": inicio.day, "monto": cuota_c / 100, "monto_total": total_c / 100,
+            "total_cuotas": meses, "cuotas_generadas": generadas, "proxima_fecha": inicio.isoformat()}
+    ocurrencias = list(core._ocurrencias_programadas([fila], date(2100, 12, 31)))
+    assert len(ocurrencias) == meses - generadas
+    assert sum(a_centavos(importe) for _, _, importe in ocurrencias) == total_c - generadas * cuota_c
+    fechas_ocurrencias = [f for _, f, _ in ocurrencias]
+    assert fechas_ocurrencias == sorted(set(fechas_ocurrencias))
+    assert all(importe > 0 for _, _, importe in ocurrencias)
+
+
+@settings(parent=AJUSTES, max_examples=400)
+@given(st.lists(st.tuples(st.floats(min_value=0.01, max_value=500, allow_nan=False).map(lambda x: round(x, 4)),
+                          st.floats(min_value=0.01, max_value=9000, allow_nan=False).map(lambda x: round(x, 2)),
+                          st.sampled_from(["USD", "MXN", "EUR"])), max_size=8),
+       st.sampled_from(["USD", "MXN", "EUR"]), st.floats(min_value=10, max_value=30, allow_nan=False), st.floats(min_value=0.5, max_value=1.5, allow_nan=False))
+def propiedad_el_resumen_valua_las_inversiones_igual_que_el_portafolio(posiciones, base, t_mxn, t_eur):
+    conn = _bd()
+    for i, (cant, precio, moneda) in enumerate(posiciones):
+        conn.execute("INSERT INTO inversiones (ticker, cantidad, precio_promedio, precio_actual, moneda) VALUES (?, ?, ?, ?, ?)",
+                     (f"T{i}", cant, a_centavos(precio), a_centavos(precio), moneda))
+    conn.commit()
+    resumen = core.calcular_resumen(conn, base, t_mxn, date(2026, 12, 5), t_eur)
+    filas = conn.execute("SELECT * FROM inversiones").fetchall()
+    portafolio = core.valorar_posiciones(filas, base, t_mxn, t_eur)
+    assert abs(resumen["inversiones"] - portafolio["resumen"]["total_valor_actual"]) < 0.005, (resumen["inversiones"], portafolio["resumen"]["total_valor_actual"])
+    assert resumen["patrimonio_neto"] == round(resumen["apartados"] + resumen["inversiones"], 2) or abs(resumen["patrimonio_neto"] - resumen["apartados"] - resumen["inversiones"]) < 0.011
+
+
+@settings(parent=AJUSTES, max_examples=400)
+@given(st.lists(st.tuples(st.integers(min_value=0, max_value=10**9), st.sampled_from([None, "acciones", "bonos", "inmobiliario", "materias_primas", "cripto", "otro", "inventado"])), max_size=12))
+def propiedad_los_pesos_por_tipo_suman_cien_y_los_valores_suman_el_total(items):
+    posiciones = [{"ticker": f"T{i}", "valor_actual": c / 100, "tipo_activo": tipo} for i, (c, tipo) in enumerate(items)]
+    filas = core.asignacion_por_tipo(posiciones)
+    total_c = sum(c for c, _ in items)
+    assert sum(a_centavos(f["valor"]) for f in filas) == total_c
+    pesos = [f["peso_porcentaje"] for f in filas]
+    if total_c > 0:
+        assert a_centavos(sum(pesos)) == 10000, (pesos, items)
+    else:
+        assert all(p == 0 for p in pesos)
+    assert pesos == sorted(pesos, reverse=True)
+    assert sorted(t for f in filas for t in f["tickers"]) == sorted(p["ticker"] for p in posiciones)
+
+
+@st.composite
+def distribucion_guardada(draw):
+    partes = draw(st.integers(min_value=1, max_value=5))
+    config = [{"id": i + 1, "nombre": f"Q{i + 1}", "dia": draw(st.integers(min_value=1, max_value=28))} for i in range(partes)]
+    modo = draw(st.sampled_from(["porcentajes", "montos", "ceros", "rara"]))
+    if modo == "porcentajes":
+        pcts = draw(porcentajes_que_suman_100().filter(lambda p: len(p) == partes))
+        custom = [{"id": i + 1, "dia": config[i]["dia"], "porcentaje": pcts[i], "monto": 0} for i in range(partes)]
+    elif modo == "montos":
+        custom = [{"id": i + 1, "dia": config[i]["dia"], "monto": draw(st.integers(min_value=1, max_value=10**6)) / 100} for i in range(partes)]
+    elif modo == "ceros":
+        custom = [{"id": i + 1, "dia": config[i]["dia"], "monto": 0} for i in range(partes)]
+    else:
+        custom = draw(st.one_of(st.just([]), st.just("no json"), st.just("{}"), st.just("[1, 2]")))
+    return config, custom, modo
+
+
+@settings(parent=AJUSTES, max_examples=400)
+@given(st.integers(min_value=1, max_value=10**8), distribucion_guardada())
+def propiedad_la_distribucion_asimetrica_nunca_lanza_y_suma_el_total_cuando_puede(total_c, caso):
+    config, custom, modo = caso
+    total = total_c / 100
+    guardada = custom if isinstance(custom, str) else __import__("json").dumps(custom)
+    partes = core.calcular_distribucion_tarjeta_asimetrica(total, config, guardada)
+    if modo in ("porcentajes", "montos"):
+        assert sum(a_centavos(p["monto"]) for p in partes) == total_c, (total, custom, partes)
+    for p in partes:
+        if float(p.get("monto") or 0) <= 0:
+            assert p.get("dia") is None, p
+
+
+@settings(parent=AJUSTES, max_examples=500)
+@given(st.sampled_from(FRECUENCIAS), st.integers(min_value=1, max_value=31), st.dates(min_value=date(2026, 1, 1), max_value=date(2027, 6, 30)),
+       st.integers(min_value=0, max_value=200), st.integers(min_value=0, max_value=200))
+def propiedad_los_cobros_en_ventana_cuentan_lo_mismo_que_enumerar(frecuencia, dia, proxima, desplazamiento, largo):
+    if frecuencia == "mensual":
+        proxima = proxima.replace(day=min(dia, calendar.monthrange(proxima.year, proxima.month)[1]))
+    inicio = proxima + timedelta(days=desplazamiento)          # ventana desde la próxima fecha en adelante: se puede enumerar sin mirar atrás
+    fin = inicio + timedelta(days=largo)
+    esperado, f = 0, proxima
+    while f <= fin:
+        if f >= inicio:
+            esperado += 1
+        f = core.siguiente_fecha(f, frecuencia, dia)
+    ingreso = {"proxima_fecha": proxima.isoformat(), "frecuencia": frecuencia, "dia": dia}
+    assert core._cobros_en_ventana(ingreso, inicio, fin) == esperado, (ingreso, inicio, fin)
+    assert core._cobros_en_ventana({"proxima_fecha": None, "frecuencia": frecuencia, "dia": dia}, inicio, fin) == 0
+
+
+@settings(parent=AJUSTES, max_examples=200)
+@given(st.integers(min_value=1, max_value=500000), st.integers(min_value=0, max_value=500000), st.booleans())
+def propiedad_pasar_un_gasto_a_una_meta_no_cambia_el_efectivo_y_devolverlo_deja_todo_igual(monto_c, ya_ahorrado_c, con_fijo):
+    from routers.movimientos import PasarAMeta, SacarDeMeta, pasar_movimiento_a_meta, sacar_movimiento_de_meta
+    conn = _bd()
+    objetivo_c = (monto_c + ya_ahorrado_c) * 3 + 100     # la meta no se cumple: así no se cierra ni se quitan fijos
+    conn.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id) VALUES ('2026-01-01', ?, 'ingreso', 1)", (10**9,))
+    conn.execute("INSERT INTO apartados (nombre, tipo, monto_actual, meta_monto) VALUES ('M', 'meta', ?, ?)", (ya_ahorrado_c, objetivo_c))
+    if ya_ahorrado_c:
+        conn.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id, apartado_id, rubro) VALUES ('2026-01-02', ?, 'gasto', 1, 1, 'metas')", (ya_ahorrado_c,))
+    conn.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id, rubro) VALUES ('2026-02-01', ?, 'gasto', 1, 'normales')", (monto_c,))
+    gasto = conn.execute("SELECT MAX(id) AS i FROM transacciones").fetchone()["i"]
+    if con_fijo:
+        conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, apartado_id, activo) VALUES ('Aporte', 'gasto', 100, 'mensual', 1, '2027-03-01', 1, 1, 1)")
+    conn.commit()
+    cur = conn.cursor()
+    efectivo = lambda: [core.balance_disponible_a_fecha(cur, f) for f in ("2026-01-01", "2026-01-15", "2026-02-01", "2026-12-31")]
+    fila = lambda: {k: v for k, v in dict(conn.execute("SELECT * FROM transacciones WHERE id = ?", (gasto,)).fetchone()).items() if k != "version"}
+    antes_efectivo, antes_fila, antes_total = efectivo(), fila(), core.obtener_total_apartados(cur)
+    r = pasar_movimiento_a_meta(gasto, PasarAMeta(apartado_id=1), conn)
+    assert efectivo() == antes_efectivo, "pasar a una meta no mueve el efectivo"
+    assert a_centavos(core.obtener_total_apartados(cur)) == a_centavos(antes_total) + monto_c
+    assert a_centavos(conn.execute("SELECT monto_actual / 100.0 AS m FROM apartados WHERE id = 1").fetchone()["m"]) == ya_ahorrado_c + monto_c
+    assert r["nuevo_saldo"] == (ya_ahorrado_c + monto_c) / 100
+    sacar_movimiento_de_meta(gasto, SacarDeMeta(), conn)
+    assert efectivo() == antes_efectivo and fila() == antes_fila, "devolverlo deja todo como estaba"
+    assert a_centavos(core.obtener_total_apartados(cur)) == a_centavos(antes_total)
+
+
+@settings(parent=AJUSTES, max_examples=400)
+@given(st.dictionaries(st.sampled_from(["VOO", "VUAAN", "VAGUN", "XUSEN", "BTC"]), st.integers(min_value=1, max_value=10**9), max_size=5),
+       st.sampled_from(["VOO", "VUAAN", "VAGUN", "XUSEN", "BTC", "NUEVO"]), st.integers(min_value=1, max_value=10**9),
+       st.sampled_from([None, "acciones", "bonos", "cripto"]))
+def propiedad_comprar_no_baja_el_peso_de_lo_comprado_y_conserva_los_valores(antes, simbolo, costo, tipo_nuevo):
+    r = core.pesos_tras_la_compra(antes, {}, simbolo, costo, tipo_nuevo)
+    assert r["valor_despues_centavos"] == sum(antes.values()) + costo == r["valor_antes_centavos"] + costo
+    comprada = next(f for f in r["posiciones"] if f["es_la_compra"])
+    assert comprada["peso_despues_pct"] >= comprada["peso_antes_pct"] - 0.01
+    n = len(r["posiciones"])
+    assert abs(sum(f["peso_despues_pct"] for f in r["posiciones"]) - 100) <= 0.01 * n
+    assert abs(sum(f["peso_despues_pct"] for f in r["por_tipo"]) - 100) <= 0.01 * len(r["por_tipo"])
+    assert sum(round(f["valor_despues_mxn"] * 100) for f in r["posiciones"]) == r["valor_despues_centavos"]
+
+
 def _todas():
     return [(n, f) for n, f in sorted(globals().items()) if n.startswith("propiedad_") and callable(f)]
 

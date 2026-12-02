@@ -152,6 +152,11 @@ def eliminar_transaccion(
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
+    # Un depósito que ya tuvo un retiro posterior no se quita aunque el saldo de hoy alcance: la historia de la meta quedaría en negativo
+    if trans["apartado_id"] is not None and trans["tipo"] == 'gasto' and not historial_de_meta_queda_sin_negativos(cursor, trans["apartado_id"], id_transaccion):
+        raise HTTPException(status_code=422, detail="No es posible eliminar este depósito porque la meta ya retiró dinero después de recibirlo. "
+                                                    "Primero elimina los retiros posteriores.")
+
     # Movimiento de meta o cuota de un fijo: se deshace su efecto (un retiro devuelve el dinero a la meta)
     try:
         deshacer_efectos_de_movimiento(cursor, trans)

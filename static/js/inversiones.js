@@ -34,7 +34,7 @@ function pintarAsignacionTipos(asignacion) {
         const nombre = document.createElement('span');
         nombre.textContent = fila.etiqueta;
         const pct = document.createElement('strong');
-        pct.textContent = `${Number(fila.peso_porcentaje).toFixed(1)}%`;
+        pct.textContent = `${Number(fila.peso_porcentaje).toFixed(2)}%`;
         cabecera.append(nombre, pct);
         const pista = document.createElement('div');
         pista.className = 'asignacion-pista';
@@ -116,7 +116,7 @@ export async function cargarInversiones() {
                         <td>${montoHTML(pos.precio_actual, pos.moneda)}</td>
                         <td><strong>${montoHTML(pos.valor_actual)}</strong> ${subOrig}</td>
                         <td class="${clasePnl}">${signoPosMonto}${montoHTML(Math.abs(pos.pnl))} (${signoPos}${pos.pnl_porcentaje.toFixed(2)}%)</td>
-                        <td><span class="badge-peso">${pos.peso_porcentaje.toFixed(1)}%</span></td>
+                        <td><span class="badge-peso">${pos.peso_porcentaje.toFixed(2)}%</span></td>
                         <td class="col-acciones">
                             <button type="button" class="btn-accion btn-editar" data-on-click="${escapeHTML(JSON.stringify([["abrirModalEditarInversionPorId", pos.id]]))}" title="Editar posición"><svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>
                             <button type="button" class="btn-accion btn-eliminar" data-on-click="${escapeHTML(JSON.stringify([["eliminarInversion", pos.id]]))}" title="Eliminar posición"><svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
@@ -171,7 +171,7 @@ export const pluginDonaPorcentajes = {
                 posY = element.y + Math.sin(angle) * r;
             }
 
-            const pctText = `${pct.toFixed(1)}%`;
+            const pctText = `${pct.toFixed(2)}%`;
             ctx.font = `600 12px ${getComputedStyle(document.body).fontFamily}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -235,7 +235,7 @@ export function actualizarGraficaDona(posiciones) {
 
         return data.labels.map((label, i) => {
             const val = Number(dataset.data[i] || 0);
-            const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
+            const pct = total > 0 ? ((val / total) * 100).toFixed(2) : '0.00';
             const bg = dataset.backgroundColor[i % dataset.backgroundColor.length];
             const isHidden = chart.getDataVisibility ? !chart.getDataVisibility(i) : false;
             return {
@@ -291,7 +291,7 @@ export function actualizarGraficaDona(posiciones) {
                             label: function(context) {
                                 const total = context.dataset.data.reduce((a, b) => a + b, 0);
                                 const valor = context.raw || 0;
-                                const pct = total > 0 ? ((valor / total) * 100).toFixed(1) : 0;
+                                const pct = total > 0 ? ((valor / total) * 100).toFixed(2) : 0;
                                 const valorFmt = Number(valor).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                                 return ` ${context.label}: $${valorFmt} ${estado.monedaGlobal} (${pct}%)`;
                             }

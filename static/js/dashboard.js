@@ -174,6 +174,10 @@ export function renderPeriodo(p) {
     setHTML('periodo-libre', montoHTML(p.libre));
     setHTML('periodo-disponible', montoHTML(p.disponible));
     setHTML('periodo-comprometido', montoHTML(p.comprometido));
+    // Lo que aún llega dentro del periodo (un ingreso programado o registrado con fecha futura) no está en «Disponible hoy», pero sí en «Libre»
+    setHTML('periodo-por-recibir', montoHTML(p.por_recibir || 0));
+    document.getElementById('periodo-recibir-fila')?.classList.toggle('hidden', !(p.por_recibir > 0));
+    set('periodo-inicio-etiqueta', p.cobro ? 'Último cobro' : 'Inicio del mes');
     set('periodo-dias', p.dias_restantes === 0 ? 'Hoy' : p.dias_restantes === 1 ? '1 día' : `${p.dias_restantes} días`);
     set('periodo-inicio', fechaCorta(p.inicio));
     set('periodo-fin', fechaCorta(p.fin));

@@ -881,6 +881,31 @@ def test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(na
         ctx.close()
 
 
+def test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes(navegador, base):
+    """«Por recibir» aparece solo si hay algo por llegar dentro del periodo, y sin ingreso fijo el inicio se llama «Inicio del mes»."""
+    ctx, page, errores = _flujo_escenario(navegador, base)
+    try:
+        page.wait_for_selector("#periodo-libre:not(:empty)")
+        r = page.evaluate("""async () => {
+            const { renderPeriodo } = await import('/static/js/dashboard.js');
+            const base = { inicio: '2026-12-01', fin: '2026-12-31', hoy: '2026-12-05', dias_restantes: 26, dias_totales: 30, libre: 5200,
+                           disponible: 200, comprometido: 0, por_recibir: 5000, eventos: [], cobro: null };
+            const fotos = [];
+            for (const p of [base, { ...base, por_recibir: 0, cobro: { descripcion: 'Nómina', monto: 100 } }]) {
+                renderPeriodo(p);
+                fotos.push({ oculta: document.getElementById('periodo-recibir-fila').classList.contains('hidden'),
+                             monto: document.getElementById('periodo-por-recibir').textContent,
+                             etiqueta: document.getElementById('periodo-inicio-etiqueta').textContent });
+            }
+            return fotos;
+        }""")
+        assert r[0] == {"oculta": False, "monto": "$5,000.00", "etiqueta": "Inicio del mes"}, r
+        assert r[1]["oculta"] is True and r[1]["etiqueta"] == "Último cobro", r
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
 def test_inicio_cinta_muestra_el_flujo_de_cada_periodo_y_el_hero_el_efectivo(navegador, base):
     ctx, page, errores = _flujo_escenario(navegador, base)
     try:
@@ -1333,7 +1358,7 @@ def test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribu
             _esperar(page, f"[...document.querySelectorAll('#tabla-inversiones tr')].some(tr => tr.textContent.includes('{ticker}'))")
         _esperar(page, "document.getElementById('asignacion-tipos').textContent.includes('Sin clasificar')")
         texto = page.inner_text("#asignacion-tipos")
-        assert "Acciones" in texto and "50.0%" in texto and "Sin clasificar" in texto and "Hay posiciones sin clasificar" in texto, texto
+        assert "Acciones" in texto and "50.00%" in texto and "Sin clasificar" in texto and "Hay posiciones sin clasificar" in texto, texto
         assert "Acciones" in page.inner_text("#tabla-inversiones tr:has-text('VOO')") and "Sin clasificar" in page.inner_text("#tabla-inversiones tr:has-text('BND')")
         # Clasificar la que faltaba desde el formulario de edición: la nota y el renglón «sin clasificar» desaparecen
         page.click("#tabla-inversiones tr:has-text('BND') .btn-editar")
@@ -3495,6 +3520,7 @@ if __name__ == "__main__":
                 (test_menu_usuario_teclado_y_hoja_movil, lambda: test_menu_usuario_teclado_y_hoja_movil(navegador, base)),
                 (test_inversion_nueva_aparece_en_el_portafolio, lambda: test_inversion_nueva_aparece_en_el_portafolio(navegador, base)),
                 (test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo, lambda: test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(navegador, base)),
+                (test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes, lambda: test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes(navegador, base)),
                 (test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion, lambda: test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion(navegador, base)),
                 (test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos, lambda: test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base)),
                 (test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion, lambda: test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion(navegador, base)),

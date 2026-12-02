@@ -23,12 +23,12 @@
     <!-- Tipografías alojadas en este servidor (static/fonts): Hanken Grotesk (interfaz) + Fraunces (cifras), sin peticiones a terceros -->
     <link rel="preload" href="/static/fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="/static/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="/static/css/fuentes.css?v=0af2dca352">
-    <link rel="stylesheet" href="/static/css/tokens.css?v=0af2dca352">
-    <link rel="stylesheet" href="/static/css/layout.css?v=0af2dca352">
-    <link rel="stylesheet" href="/static/css/componentes.css?v=0af2dca352">
-    <link rel="stylesheet" href="/static/css/vistas.css?v=0af2dca352">
-    <link rel="stylesheet" href="/static/css/tema.css?v=0af2dca352">
+    <link rel="stylesheet" href="/static/css/fuentes.css?v=556657a31f">
+    <link rel="stylesheet" href="/static/css/tokens.css?v=556657a31f">
+    <link rel="stylesheet" href="/static/css/layout.css?v=556657a31f">
+    <link rel="stylesheet" href="/static/css/componentes.css?v=556657a31f">
+    <link rel="stylesheet" href="/static/css/vistas.css?v=556657a31f">
+    <link rel="stylesheet" href="/static/css/tema.css?v=556657a31f">
     <script src="/static/vendor/chart-4.4.1.umd.js"></script>
 
 </head>
@@ -352,11 +352,12 @@
                     </div>
                     <dl class="periodo-desglose">
                         <div><dt>Disponible hoy</dt><dd id="periodo-disponible">$0.00</dd></div>
+                        <div id="periodo-recibir-fila" class="hidden"><dt>Por recibir</dt><dd id="periodo-por-recibir">$0.00</dd></div>
                         <div><dt>Faltan</dt><dd id="periodo-dias">0 días</dd></div>
                     </dl>
                 </div>
                 <div class="periodo-linea" aria-hidden="true">
-                    <div class="periodo-extremo"><span id="periodo-inicio"></span><small>Último cobro</small></div>
+                    <div class="periodo-extremo"><span id="periodo-inicio"></span><small id="periodo-inicio-etiqueta">Último cobro</small></div>
                     <div id="periodo-pista" class="periodo-pista"><span class="periodo-avance"></span><span class="periodo-hoy" title="Hoy"></span></div>
                     <div class="periodo-extremo periodo-extremo-fin"><span id="periodo-fin"></span><small id="periodo-cobro"></small></div>
                 </div>
@@ -2209,7 +2210,7 @@
     </div>
 
     <!-- Script de lógica de la aplicación -->
-    <script type="module" src="/static/js/main.js?v=0af2dca352"></script>
+    <script type="module" src="/static/js/main.js?v=556657a31f"></script>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 </body>
 </html>

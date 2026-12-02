@@ -455,6 +455,21 @@ def test_un_alter_que_falla_por_otra_causa_no_marca_la_migracion_como_hecha():
         assert _version(conn2) == 16
 
 
+def test_v25_no_traga_un_error_que_no_sea_columna_duplicada():
+    """Si el ALTER del tipo de activo falla por otra causa (aquí, no hay tabla), el error sale y la versión no sube a 25."""
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = _db_en_version(os.path.join(tmp, "t.db"), 24)
+        conn.execute("DROP TABLE inversiones")
+        conn.commit()
+        try:
+            _migrar_hasta(conn, 25)
+        except sqlite3.OperationalError as error:
+            assert "no such table" in str(error), error
+        else:
+            raise AssertionError("la migración v25 terminó sin error aunque su ALTER TABLE falló")
+        assert _version(conn) == 24
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar_modulo
