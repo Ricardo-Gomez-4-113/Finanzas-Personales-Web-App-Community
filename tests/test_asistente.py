@@ -435,7 +435,7 @@ def _movimientos(client, cab):
     return client.get("/api/transacciones", headers=cab).json()
 
 
-def test_el_token_de_escritura_solo_abre_las_tres_rutas_de_ejecucion(client):
+def test_el_token_de_escritura_solo_abre_las_rutas_de_ejecucion(client):
     uid, sesion = _cuenta(client, "asist_escr_token")
     _fondear(client, sesion)
     meta = client.post("/api/apartados", json={"nombre": "Viaje", "tipo": "meta", "meta_monto": 5000}, headers=sesion).json()["id"]
@@ -462,6 +462,102 @@ def test_el_token_de_escritura_solo_abre_las_tres_rutas_de_ejecucion(client):
     lectura = _cabecera_asistente(uid)
     assert client.post("/api/transacciones", json=cuerpo, headers=lectura).status_code == 403
     assert client.post(f"/api/apartados/{meta}/movimiento", json={"monto": 10, "accion": "depositar"}, headers=lectura).status_code == 403
+
+
+def _posiciones(client, cab):
+    return {p["ticker"]: p for p in client.get("/api/inversiones", headers=cab).json()["posiciones"]}
+
+
+def test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_suma_o_reemplaza_la_posicion(client):
+    uid, sesion = _cuenta(client, "asist_compra")
+    herr, propuestas = _con_escritura(client, uid)
+    assert _posiciones(client, sesion) == {}
+
+    # Valor nuevo (existe en el mercado: VUAAN.MX cotiza en MXN): primero solo se propone y no se escribe nada
+    r = herr.ejecutar("registrar_compra", {"ticker": "vuaan.mx", "cantidad": 34, "precio_por_titulo": 2000, "modo": "posicion_total", "tipo_activo": "acciones"})
+    assert "error" not in r and r["estado"] == "pendiente de confirmación", r
+    assert r["resumen"] == "Agregar VUAAN.MX como posición nueva (Acciones): 34 títulos con costo promedio de $2,000.00 MXN. No mueve tu efectivo.", r["resumen"]
+    assert _posiciones(client, sesion) == {}, "proponer no cambia la base"
+    ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
+    assert ok, texto
+    pos = _posiciones(client, sesion)["VUAAN.MX"]
+    assert (pos["cantidad"], pos["precio_promedio"], pos["moneda"], pos["tipo_activo"]) == (34, 2000.0, "MXN", "acciones"), pos
+
+    # Compra de hoy: se suma y el costo promedio se pondera
+    r = herr.ejecutar("registrar_compra", {"ticker": "VUAAN.MX", "cantidad": 2, "precio_por_titulo": 2805, "modo": "compra"})
+    assert r["resumen"] == ("Sumar la compra de 2 títulos de VUAAN.MX a $2,805.00 MXN: pasarías de 34 títulos y costo promedio $2,000.00 a "
+                            "36 títulos con costo promedio de $2,044.72 MXN. No mueve tu efectivo."), r["resumen"]
+    ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
+    assert ok, texto
+    pos = _posiciones(client, sesion)["VUAAN.MX"]
+    assert (pos["cantidad"], pos["precio_promedio"], pos["tipo_activo"]) == (36, 2044.7222, "acciones"), pos
+
+    # Posición total que muestra la casa de bolsa: REEMPLAZA lo guardado
+    r = herr.ejecutar("registrar_compra", {"ticker": "VUAAN.MX", "cantidad": 40, "precio_por_titulo": 2050.5, "modo": "posicion_total"})
+    assert r["resumen"] == "Dejar VUAAN.MX en 40 títulos con costo promedio de $2,050.50 MXN (hoy: 36 títulos, costo promedio $2,044.72 MXN). No mueve tu efectivo.", r["resumen"]
+    ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
+    assert ok, texto
+    pos = _posiciones(client, sesion)["VUAAN.MX"]
+    assert (pos["cantidad"], pos["precio_promedio"]) == (40, 2050.5), pos
+    assert len(_posiciones(client, sesion)) == 1 and len(_movimientos(client, sesion)) == 0, "no crea otra posición ni mueve el efectivo"
+
+
+def test_registrar_compra_rechaza_lo_dudoso_antes_de_proponer(client):
+    uid, sesion = _cuenta(client, "asist_compra_mal")
+    herr, propuestas = _con_escritura(client, uid)
+    client.post("/api/inversiones", json={"ticker": "VUAAN.MX", "cantidad": 10, "precio_promedio": 2000, "precio_actual": 2805, "moneda": "MXN"}, headers=sesion)
+    bueno = {"ticker": "VUAAN.MX", "cantidad": 2, "precio_por_titulo": 2805, "modo": "compra"}
+    malos = [{**bueno, "modo": "venta"}, {**bueno, "modo": None}, {**bueno, "cantidad": 0}, {**bueno, "cantidad": -1}, {**bueno, "cantidad": True},
+             {**bueno, "cantidad": "2"}, {**bueno, "precio_por_titulo": 0}, {**bueno, "ticker": "x" * 30}, {**bueno, "ticker": "VUAAN MX"}, {**bueno, "ticker": 5},
+             {**bueno, "moneda": "USD"}, {**bueno, "moneda": "JPY"}, {**bueno, "tipo_activo": "magia"},
+             {"ticker": "VUAAN.MX", "cantidad": 2}, {**bueno, "extra": 1}]
+    for args in malos:
+        assert set(herr.ejecutar("registrar_compra", args)) == {"error"}, args
+    # El mismo valor sin el .MX: no crea una posición hermana; le dice cuál es el ticker exacto
+    r = herr.ejecutar("registrar_compra", {**bueno, "ticker": "VUAAN"})
+    assert "VUAAN.MX" in r["error"], r
+    # Un valor nuevo cotiza en la moneda del mercado: otra moneda dicha por el modelo no pasa
+    r = herr.ejecutar("registrar_compra", {**bueno, "ticker": "VOO", "moneda": "MXN"})
+    assert "cotiza VOO en USD" in r["error"], r
+    assert "error" in herr.ejecutar("registrar_compra", {**bueno, "ticker": "VOO", "cantidad": 1e-9})
+    # Un valor que no existe en el mercado no se registra
+    r = herr.ejecutar("registrar_compra", {**bueno, "ticker": "ZZZZ"})
+    assert "No encontré" in r["error"], r
+    assert propuestas._por_id == {}, "ninguna propuesta dudosa queda guardada"
+
+
+def test_registrar_compra_no_se_aplica_si_la_posicion_cambio_despues_de_preparar_la_propuesta(client):
+    uid, sesion = _cuenta(client, "asist_compra_cambio")
+    herr, propuestas = _con_escritura(client, uid)
+    client.post("/api/inversiones", json={"ticker": "VUAAN.MX", "cantidad": 10, "precio_promedio": 2000, "precio_actual": 2805, "moneda": "MXN"}, headers=sesion)
+    r = herr.ejecutar("registrar_compra", {"ticker": "VUAAN.MX", "cantidad": 2, "precio_por_titulo": 2805, "modo": "compra"})
+    identificador = _posiciones(client, sesion)["VUAAN.MX"]["id"]
+    client.put(f"/api/inversiones/{identificador}", json={"cantidad": 15}, headers=sesion)   # la persona la editó en la app mientras tanto
+    ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
+    assert not ok and "cambió" in texto, texto
+    assert _posiciones(client, sesion)["VUAAN.MX"]["cantidad"] == 15, "no se pisó lo que la persona había puesto"
+    # Lo mismo si lo que cambió fue solo el costo promedio
+    r2 = herr.ejecutar("registrar_compra", {"ticker": "VUAAN.MX", "cantidad": 1, "precio_por_titulo": 2805, "modo": "compra"})
+    client.put(f"/api/inversiones/{identificador}", json={"precio_promedio": 1900}, headers=sesion)
+    ok, texto = _confirmar(client, propuestas, uid, r2["propuesta_id"])
+    assert not ok and "cambió" in texto and _posiciones(client, sesion)["VUAAN.MX"]["precio_promedio"] == 1900, texto
+    # Y un valor nuevo que se creó entretanto tampoco se duplica ni se pisa
+    nuevo = herr.ejecutar("registrar_compra", {"ticker": "VOO", "cantidad": 1, "precio_por_titulo": 500, "modo": "compra"})
+    client.post("/api/inversiones", json={"ticker": "VOO", "cantidad": 7, "precio_promedio": 450, "precio_actual": 500, "moneda": "USD"}, headers=sesion)
+    ok, texto = _confirmar(client, propuestas, uid, nuevo["propuesta_id"])
+    assert not ok and _posiciones(client, sesion)["VOO"]["cantidad"] == 7
+
+
+def test_el_token_de_escritura_abre_registrar_compra_una_sola_vez_y_el_de_lectura_no(client):
+    uid, sesion = _cuenta(client, "asist_compra_token")
+    cuerpo = {"ticker": "VOO", "cantidad": 1, "precio": 450, "modo": "compra", "moneda": "USD"}
+    assert client.post("/api/inversiones/registrar-compra", json=cuerpo, headers=_cabecera_asistente(uid)).status_code == 403, "el token de lectura no escribe"
+    h = _cabecera_asistente(uid, escritura=True)
+    assert client.post("/api/inversiones/registrar-compra", json=cuerpo, headers=h).status_code == 200
+    assert client.post("/api/inversiones/registrar-compra", json=cuerpo, headers=h).status_code == 403, "el mismo token no se usa dos veces"
+    # Con el token de escritura no se llega a lo demás de inversiones
+    for metodo, ruta in (("GET", "/api/inversiones"), ("DELETE", "/api/inversiones/1"), ("PUT", "/api/inversiones/1"), ("POST", "/api/inversiones")):
+        assert client.request(metodo, ruta, json={}, headers=_cabecera_asistente(uid, escritura=True)).status_code == 403, (metodo, ruta)
 
 
 def test_registrar_movimiento_solo_propone_y_confirmar_lo_ejecuta_una_vez(client):
@@ -938,7 +1034,11 @@ if __name__ == "__main__":
             (test_argumentos_de_tipo_equivocado_vuelven_como_error_y_no_tumban_el_turno, lambda: test_argumentos_de_tipo_equivocado_vuelven_como_error_y_no_tumban_el_turno(client)),
             (test_el_historial_recuerda_que_herramientas_se_llamaron_sin_guardar_sus_resultados, lambda: test_el_historial_recuerda_que_herramientas_se_llamaron_sin_guardar_sus_resultados(client)),
             (test_cifras_sin_consulta_se_corrigen_o_se_descartan, lambda: test_cifras_sin_consulta_se_corrigen_o_se_descartan(client)),
-            (test_el_token_de_escritura_solo_abre_las_tres_rutas_de_ejecucion, lambda: test_el_token_de_escritura_solo_abre_las_tres_rutas_de_ejecucion(client)),
+            (test_el_token_de_escritura_solo_abre_las_rutas_de_ejecucion, lambda: test_el_token_de_escritura_solo_abre_las_rutas_de_ejecucion(client)),
+            (test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_suma_o_reemplaza_la_posicion, lambda: test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_suma_o_reemplaza_la_posicion(client)),
+            (test_registrar_compra_rechaza_lo_dudoso_antes_de_proponer, lambda: test_registrar_compra_rechaza_lo_dudoso_antes_de_proponer(client)),
+            (test_registrar_compra_no_se_aplica_si_la_posicion_cambio_despues_de_preparar_la_propuesta, lambda: test_registrar_compra_no_se_aplica_si_la_posicion_cambio_despues_de_preparar_la_propuesta(client)),
+            (test_el_token_de_escritura_abre_registrar_compra_una_sola_vez_y_el_de_lectura_no, lambda: test_el_token_de_escritura_abre_registrar_compra_una_sola_vez_y_el_de_lectura_no(client)),
             (test_registrar_movimiento_solo_propone_y_confirmar_lo_ejecuta_una_vez, lambda: test_registrar_movimiento_solo_propone_y_confirmar_lo_ejecuta_una_vez(client)),
             (test_una_propuesta_invalida_no_se_crea, lambda: test_una_propuesta_invalida_no_se_crea(client)),
             (test_confirmar_cancelar_vencer_y_cuentas_ajenas, lambda: test_confirmar_cancelar_vencer_y_cuentas_ajenas(client)),

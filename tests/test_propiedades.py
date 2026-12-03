@@ -539,6 +539,19 @@ def propiedad_comprar_no_baja_el_peso_de_lo_comprado_y_conserva_los_valores(ante
     assert sum(round(f["valor_despues_mxn"] * 100) for f in r["posiciones"]) == r["valor_despues_centavos"]
 
 
+@settings(parent=AJUSTES, max_examples=500)
+@given(st.integers(min_value=0, max_value=10**6), st.integers(min_value=1, max_value=10**6), st.integers(min_value=1, max_value=10**6), st.integers(min_value=1, max_value=10**6))
+def propiedad_una_compra_conserva_el_costo_total_y_el_promedio_queda_entre_los_dos_precios(c0, p0_c, n, p_c):
+    p0, p = p0_c / 100, p_c / 100
+    r = core.posicion_tras_compra(c0, p0, n, p, "compra")
+    assert r["cantidad"] == c0 + n
+    bajo, alto = (min(p0, p) if c0 else p), (max(p0, p) if c0 else p)
+    assert bajo - 0.0001 <= r["precio_promedio"] <= alto + 0.0001, (r, p0, p)
+    costo_antes, costo_compra = c0 * p0 + n * p, r["cantidad"] * r["precio_promedio"]
+    assert abs(costo_compra - costo_antes) <= r["cantidad"] * 0.00005 + 1e-6, (costo_antes, costo_compra)
+    assert core.posicion_tras_compra(c0, p0, n, p, "posicion_total") == {"cantidad": float(n), "precio_promedio": p}
+
+
 def _todas():
     return [(n, f) for n, f in sorted(globals().items()) if n.startswith("propiedad_") and callable(f)]
 

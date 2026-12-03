@@ -681,6 +681,18 @@ def test_sincronizar_sin_ingreso_fijo_conserva_el_ingreso_del_presupuesto_y_las_
     assert tarjetas["Servicios"][3] == "Luz, Agua, Gas", "la nota nombra a lo más tres"
 
 
+def test_posicion_tras_compra_pondera_el_costo_o_reemplaza_la_posicion():
+    # 34 títulos a $2,000 y compra 2 a $2,805: (34*2000 + 2*2805) / 36 = 2,044.7222
+    assert core.posicion_tras_compra(34, 2000.0, 2, 2805.0, "compra") == {"cantidad": 36.0, "precio_promedio": 2044.7222}
+    assert core.posicion_tras_compra(0, 0, 5, 10.5, "compra") == {"cantidad": 5.0, "precio_promedio": 10.5}, "una posición nueva parte de cero"
+    assert core.posicion_tras_compra(10, 100.0, 10, 100.0, "compra") == {"cantidad": 20.0, "precio_promedio": 100.0}
+    assert core.posicion_tras_compra(1.5, 200.0, 0.5, 400.0, "compra") == {"cantidad": 2.0, "precio_promedio": 250.0}, "acepta títulos fraccionados"
+    # «posicion_total» REEMPLAZA lo guardado, no lo suma
+    assert core.posicion_tras_compra(34, 2000.0, 36, 2044.72, "posicion_total") == {"cantidad": 36.0, "precio_promedio": 2044.72}
+    for mal in ((1, 1, 0, 5, "compra"), (1, 1, 5, 0, "compra"), (1, 1, -2, 5, "compra"), (1, 1, 5, 5, "venta"), (0, 0, 1e-9, 5, "compra"), (0, 0, 5, 1e-9, "compra")):
+        _falla(core.posicion_tras_compra, *mal)
+
+
 def _todas():
     return [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
 

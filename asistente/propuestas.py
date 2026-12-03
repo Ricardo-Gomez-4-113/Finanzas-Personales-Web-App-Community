@@ -20,7 +20,7 @@ PENDIENTE, EJECUTADA, FALLIDA, CANCELADA, VENCIDA = "pendiente", "ejecutada", "f
 class Propuesta:
     id: str
     user_id: int
-    accion: str      # registrar_movimiento | mover_a_meta | saltar_fijo
+    accion: str      # registrar_movimiento | mover_a_meta | saltar_fijo | registrar_compra
     metodo: str
     ruta: str        # con el id ya puesto: /api/apartados/3/movimiento
     cuerpo: dict

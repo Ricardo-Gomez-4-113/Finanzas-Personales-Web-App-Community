@@ -129,6 +129,32 @@ def pesos_tras_la_compra(valores_antes: Dict[str, int], tipos: Dict[str, Optiona
             "sin_clasificar": sorted(t for t in despues if not tipo_de.get(t))}
 
 
+MODOS_COMPRA = ("compra", "posicion_total")
+
+
+def posicion_tras_compra(cantidad_actual: float, promedio_actual: float, cantidad: float, precio: float, modo: str) -> Dict[str, float]:
+    """Cómo queda una posición bursátil al registrar lo que la persona dijo o mostró de su casa de bolsa. Todo en la moneda de la posición.
+    - «compra»: se SUMAN `cantidad` títulos comprados a `precio`; el costo promedio es el ponderado (lo que ya tenía y lo nuevo).
+    - «posicion_total»: la persona dio cómo quedó su posición completa (títulos y costo promedio): SE REEMPLAZA lo guardado.
+    Los títulos van con hasta 6 decimales y el promedio con 4 (los precios de bolsa no se guardan en centavos). Una posición nueva parte de cero títulos."""
+    if modo not in MODOS_COMPRA:
+        raise ValueError("El modo debe ser «compra» o «posicion_total».")
+    n, p = Decimal(str(cantidad)), Decimal(str(precio))
+    if n <= 0 or p <= 0:
+        raise ValueError("La cantidad y el precio deben ser mayores que cero.")
+    if modo == "posicion_total":
+        nueva, promedio = n, p
+    else:
+        c0, p0 = Decimal(str(cantidad_actual or 0)), Decimal(str(promedio_actual or 0))
+        nueva = c0 + n
+        promedio = (c0 * p0 + n * p) / nueva
+    resultado = {"cantidad": float(nueva.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)),
+                 "precio_promedio": float(promedio.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))}
+    if resultado["cantidad"] <= 0 or resultado["precio_promedio"] <= 0:
+        raise ValueError("La cantidad o el precio son demasiado pequeños para guardarse.")   # 1e-9 títulos quedaría en cero
+    return resultado
+
+
 def _tasa_valida(tasa) -> bool:
     """Una tasa de cambio sirve solo si es un número finito y mayor que cero."""
     try:

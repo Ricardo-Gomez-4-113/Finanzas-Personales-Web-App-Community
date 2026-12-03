@@ -82,6 +82,22 @@ DECLARACIONES_ESCRITURA = [
          "meta": {"type": "string", "description": "Nombre de la meta o apartado."},
          "accion": {"type": "string", "enum": ["depositar", "retirar"]},
          "monto": {"type": "number", "description": "Monto en pesos mexicanos, mayor que cero."}}}},
+    {"nombre": "registrar_compra",
+     "descripcion": ("Prepara el registro de una compra de acciones o ETFs, o de cómo quedó una posición, a partir de lo que la persona dice o de una captura de su "
+                     "casa de bolsa (por ejemplo GBM). NO lo registra: queda como propuesta que la persona debe confirmar. Elige `modo` con cuidado: "
+                     "«compra» es lo que compró AHORA (los títulos y el precio de ESA orden): se suma a lo que ya tiene y el costo promedio se recalcula; "
+                     "«posicion_total» es la posición completa tal como la muestra la casa de bolsa (títulos en total y su precio o costo promedio): reemplaza lo "
+                     "guardado. Si no queda claro cuál es, pregúntalo. Si falta el ticker, los títulos o el precio, pregúntalos: nunca los inventes ni los estimes. "
+                     "Si la persona ya tiene el valor, usa su ticker EXACTO de `inversiones` (por ejemplo VUAAN.MX); en GBM los valores mexicanos llevan .MX. "
+                     "Registrar no mueve el efectivo: las inversiones son una calculadora."),
+     "parametros": {"type": "object", "required": ["ticker", "cantidad", "precio_por_titulo", "modo"], "properties": {
+         "ticker": {"type": "string", "description": "Ticker de bolsa, por ejemplo VUAAN.MX o VOO."},
+         "cantidad": {"type": "number", "description": "Títulos comprados («compra») o títulos que tiene en total («posicion_total»). Mayor que cero."},
+         "precio_por_titulo": {"type": "number", "description": "Precio de cada título en esa compra («compra») o precio/costo promedio de la posición («posicion_total»), en la moneda del valor."},
+         "modo": {"type": "string", "enum": ["compra", "posicion_total"]},
+         "moneda": {"type": "string", "enum": ["MXN", "USD", "EUR"], "description": "Solo si el valor es nuevo y la persona dice en qué moneda cotiza. Si ya lo tiene, se usa la de su posición."},
+         "tipo_activo": {"type": "string", "enum": ["acciones", "bonos", "inmobiliario", "materias_primas", "cripto", "otro"],
+                         "description": "Solo si el valor NO está en el portafolio y la persona dice de qué tipo es. Nunca lo adivines por el nombre del ETF."}}}},
     {"nombre": "saltar_fijo",
      "descripcion": "Prepara saltar el próximo cobro de un gasto o ingreso fijo. NO lo salta: queda como propuesta que la persona debe confirmar.",
      "parametros": {"type": "object", "required": ["fijo"], "properties": {
@@ -374,6 +390,70 @@ class Herramientas:
         MovimientoApartado(**cuerpo)   # mismo modelo que valida la ruta
         resumen = f"{'Depositar' if accion == 'depositar' else 'Retirar'} ${cuerpo['monto']:,.2f} MXN {'en' if accion == 'depositar' else 'de'} la meta «{neutralizar(apartado['nombre'])}»"
         return self._proponer("mover_a_meta", "POST", f"/api/apartados/{int(apartado['id'])}/movimiento", cuerpo, resumen)
+
+    def _registrar_compra(self, ticker, cantidad, precio_por_titulo, modo, moneda=None, tipo_activo=None):
+        """Prepara sumar una compra (o fijar la posición total) de un valor. El costo promedio nuevo lo calcula el core; aquí solo se arma el resumen con el
+        antes y el después, para que la persona vea lo que se va a guardar. Un valor nuevo se comprueba contra el mercado: así un ticker mal leído no se registra."""
+        from finanzas_core import MODOS_COMPRA, TIPOS_ACTIVO, posicion_tras_compra
+        from routers.inversiones import CompraRegistrar
+        if not isinstance(ticker, str) or not re.fullmatch(r"[A-Za-z0-9.\-^=]{1,15}", ticker.strip()):
+            raise _ArgumentoInvalido("ticker debe ser un símbolo de bolsa, por ejemplo VUAAN.MX.")
+        if modo not in MODOS_COMPRA:
+            raise _ArgumentoInvalido("modo debe ser «compra» (lo que compró ahora) o «posicion_total» (la posición completa que muestra la casa de bolsa).")
+        for nombre, valor in (("cantidad", cantidad), ("precio_por_titulo", precio_por_titulo)):
+            if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not 0 < valor <= 1e9:
+                raise _ArgumentoInvalido(f"{nombre} debe ser un número mayor que cero.")
+        if moneda is not None and (not isinstance(moneda, str) or moneda.upper() not in MONEDAS):
+            raise _ArgumentoInvalido("moneda debe ser MXN, USD o EUR.")
+        if tipo_activo is not None and tipo_activo not in TIPOS_ACTIVO:
+            raise _ArgumentoInvalido("tipo_activo debe ser uno de: " + ", ".join(TIPOS_ACTIVO) + ".")
+        simbolo = ticker.strip().upper()
+        posiciones = self._api("/api/inversiones", {"moneda_base": "MXN"}).get("posiciones", [])
+        actual = next((p for p in posiciones if str(p["ticker"]).upper() == simbolo), None)
+        if actual is None:
+            parecidas = [str(p["ticker"]) for p in posiciones if str(p["ticker"]).upper().split(".")[0] == simbolo.split(".")[0]]
+            if parecidas:
+                raise _ArgumentoInvalido(f"No tienes {simbolo}, pero sí {', '.join(neutralizar(x) for x in parecidas)}. Si es el mismo valor, vuelve a llamar con ese ticker exacto; "
+                                         "si es otro, pregúntale a la persona.")
+            try:
+                cotizacion = self._api(f"/api/inversiones/cotizar/{simbolo}")
+            except _ArgumentoInvalido:
+                raise _ArgumentoInvalido(f"No encontré «{simbolo}» en el mercado. Revisa el ticker con la persona (en GBM los valores mexicanos llevan .MX).")
+            moneda_mercado = str(cotizacion["moneda"]).upper()
+            if moneda is not None and moneda.upper() != moneda_mercado:
+                raise _ArgumentoInvalido(f"El mercado cotiza {simbolo} en {moneda_mercado}, no en {moneda.upper()}. Pregúntale a la persona en qué moneda está su precio; "
+                                         "si es otra, que registre la posición desde la app.")
+            moneda_posicion = moneda_mercado
+        else:
+            moneda_posicion = str(actual.get("moneda") or "USD").upper()
+            if moneda is not None and moneda.upper() != moneda_posicion:
+                raise _ArgumentoInvalido(f"{simbolo} está registrada en {moneda_posicion}, no en {moneda.upper()}. Dile a la persona que la edite en la app si la moneda es otra.")
+        antes_cantidad = float(actual["cantidad"]) if actual else 0.0
+        antes_promedio = float(actual["precio_promedio"]) if actual else 0.0
+        try:
+            despues = posicion_tras_compra(antes_cantidad, antes_promedio, cantidad, precio_por_titulo, modo)
+        except ValueError as error:
+            raise _ArgumentoInvalido(str(error))
+        cuerpo = {"ticker": simbolo, "cantidad": float(cantidad), "precio": float(precio_por_titulo), "modo": modo, "moneda": moneda_posicion,
+                  "cantidad_esperada": antes_cantidad if actual else None, "promedio_esperado": antes_promedio if actual else None}
+        if tipo_activo and not (actual and actual.get("tipo_activo")):
+            cuerpo["tipo_activo"] = tipo_activo
+        try:
+            CompraRegistrar(**cuerpo)
+        except ValidationError as error:
+            raise _ArgumentoInvalido("El registro no es válido: " + "; ".join(str(e["msg"]) for e in error.errors()))
+        nombre = neutralizar(simbolo)
+        precio = f"${float(precio_por_titulo):,.2f} {moneda_posicion}"
+        cambio = f"{despues['cantidad']:g} títulos con costo promedio de ${despues['precio_promedio']:,.2f} {moneda_posicion}"
+        if actual is None:
+            etiqueta = TIPOS_ACTIVO.get(cuerpo.get("tipo_activo"), "sin clasificar")
+            resumen = f"Agregar {nombre} como posición nueva ({etiqueta}): {cambio}"
+        elif modo == "compra":
+            resumen = (f"Sumar la compra de {float(cantidad):g} títulos de {nombre} a {precio}: pasarías de {antes_cantidad:g} títulos y costo promedio "
+                       f"${antes_promedio:,.2f} a {cambio}")
+        else:
+            resumen = f"Dejar {nombre} en {cambio} (hoy: {antes_cantidad:g} títulos, costo promedio ${antes_promedio:,.2f} {moneda_posicion})"
+        return self._proponer("registrar_compra", "POST", "/api/inversiones/registrar-compra", cuerpo, resumen + ". No mueve tu efectivo.")
 
     def _saltar_fijo(self, fijo):
         activos = [r for r in self._api("/api/recurrentes") if r.get("activo")]

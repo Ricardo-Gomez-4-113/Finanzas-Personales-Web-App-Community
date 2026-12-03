@@ -11,11 +11,12 @@ import sqlite3
 from datetime import date, datetime
 
 from dinero import MONTO_MINIMO, a_centavos
-from finanzas_core import MONEDAS_SOPORTADAS, ahora_local, convertir, factores_desde_mxn, precio_en_moneda_de_la_posicion, valor_rendimiento, valorar_posiciones, validar_fecha_operativa
+from finanzas_core import MODOS_COMPRA, MONEDAS_SOPORTADAS, posicion_tras_compra, ahora_local, convertir, factores_desde_mxn, precio_en_moneda_de_la_posicion, valor_rendimiento, valorar_posiciones, validar_fecha_operativa
 from mercado import consultar_precio_y_moneda_mercado, buscar_tickers_mercado, obtener_tasas_cambio, tasas_en_respaldo, tasas_obtenidas_en, cotizar_varios, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
 from security import (
     verify_token,
-    get_tenant_db
+    get_tenant_db,
+    iniciar_escritura,
 )
 
 router = APIRouter()
@@ -199,6 +200,54 @@ def actualizar_inversion(inversion_id: int, item: InversionUpdate, conn: sqlite3
     )
     conn.commit()
     return {"mensaje": "Inversión actualizada con éxito."}
+
+class CompraRegistrar(BaseModel):
+    """Lo que la persona dijo o mostró de su casa de bolsa (una compra, o cómo quedó su posición) y el asistente propone registrar."""
+    ticker: str = Field(..., min_length=1, max_length=15, pattern=r"^[A-Z0-9.\-=^]{1,15}$")
+    cantidad: float = Field(..., gt=0, le=1e9)       # títulos comprados («compra») o títulos que tiene en total («posicion_total»)
+    precio: float = Field(..., gt=0, le=1e12)        # precio de esa compra, o costo promedio total, en la moneda de la posición
+    modo: Literal['compra', 'posicion_total']
+    moneda: Optional[Literal['USD', 'MXN', 'EUR']] = None
+    tipo_activo: Optional[Literal['acciones', 'bonos', 'inmobiliario', 'materias_primas', 'cripto', 'otro']] = None
+    cantidad_esperada: Optional[float] = Field(None, ge=0, le=1e12)   # los títulos que había al preparar la propuesta (None: no existía la posición)
+    promedio_esperado: Optional[float] = Field(None, ge=0, le=1e12)   # y su costo promedio: si la persona lo editó mientras tanto, el resultado ya no sería el que se le mostró
+
+
+@router.post("/api/inversiones/registrar-compra", summary="Registrar una compra o la posición total de un valor (suma o crea la posición)")
+def registrar_compra(item: CompraRegistrar, conn: sqlite3.Connection = Depends(get_tenant_db)):
+    """Una sola operación: si el valor no está en el portafolio lo crea; si está, suma la compra (costo promedio ponderado) o reemplaza lo guardado
+    por la posición total que la persona dio. Si la posición cambió desde que se preparó la propuesta (`cantidad_esperada`), no escribe nada."""
+    iniciar_escritura(conn)
+    ticker = item.ticker.strip().upper()
+    cursor = conn.cursor()
+    inv = cursor.execute("SELECT * FROM inversiones WHERE ticker = ?", (ticker,)).fetchone()
+    cambio = HTTPException(status_code=409, detail="Tu posición cambió desde que se preparó este registro. Pídelo de nuevo para ver las cifras al día.")
+    if inv is None:
+        if item.cantidad_esperada is not None:
+            raise cambio
+        try:
+            posicion_tras_compra(0, 0, item.cantidad, item.precio, item.modo)   # mismas reglas que al sumar: nada que se guarde en cero
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+        conn.rollback()   # crear_inversion consulta el mercado: no se espera a Yahoo con la base bloqueada
+        resultado = crear_inversion(InversionCreate(ticker=ticker, cantidad=item.cantidad, precio_promedio=item.precio, moneda=item.moneda,
+                                                    tipo_activo=item.tipo_activo), conn)
+        return {"mensaje": f"Posición nueva: {ticker}, {item.cantidad:g} títulos a un costo promedio de {item.precio:,.2f}.", "id": resultado["id"], "creada": True}
+    if (item.cantidad_esperada is None or abs(float(inv["cantidad"]) - item.cantidad_esperada) > 1e-6
+            or (item.promedio_esperado is not None and abs(float(inv["precio_promedio"]) - item.promedio_esperado) > 1e-4)):
+        raise cambio
+    if item.moneda is not None and item.moneda != (inv["moneda"] or "USD").upper():
+        raise HTTPException(status_code=400, detail=f"{ticker} está registrada en {inv['moneda']}; esta compra viene en {item.moneda}. Edita la posición si la moneda es otra.")
+    try:
+        nueva = posicion_tras_compra(inv["cantidad"], inv["precio_promedio"], item.cantidad, item.precio, item.modo)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    tipo = inv["tipo_activo"] if inv["tipo_activo"] else item.tipo_activo   # solo clasifica lo que estaba sin clasificar
+    cursor.execute("UPDATE inversiones SET cantidad = ?, precio_promedio = ?, tipo_activo = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?",
+                   (nueva["cantidad"], nueva["precio_promedio"], tipo, inv["id"]))
+    conn.commit()
+    return {"mensaje": f"{ticker}: {nueva['cantidad']:g} títulos a un costo promedio de {nueva['precio_promedio']:,.2f}.", "id": inv["id"], "creada": False, **nueva}
+
 
 @router.delete("/api/inversiones/{inversion_id}", summary="Eliminar posición bursátil")
 def eliminar_inversion(inversion_id: int, conn: sqlite3.Connection = Depends(get_tenant_db)):

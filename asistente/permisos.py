@@ -3,7 +3,7 @@
 Hay dos tokens, los dos de un minuto:
 - `uso = "asistente"` (lectura): lo usan las herramientas que el modelo pide. Solo GET de consulta.
 - `uso = "asistente_escritura"`: solo lo emite el código al confirmar una propuesta (nunca está al alcance del modelo) y
-  solo abre las tres rutas que el asistente puede ejecutar.
+  solo abre las cuatro rutas que el asistente puede ejecutar.
 
 `security.verify_token` rechaza con 403 un token con `uso` en toda ruta que no esté en su lista, y también cualquier `uso`
 desconocido. Se compara con la plantilla de la ruta (`/api/apartados/{apartado_id}/movimiento`), no con la URL real.
@@ -34,6 +34,7 @@ RUTAS_ESCRITURA = frozenset({
     ("POST", "/api/transacciones"),
     ("POST", "/api/apartados/{apartado_id}/movimiento"),
     ("POST", "/api/recurrentes/{recurrente_id}/saltar"),
+    ("POST", "/api/inversiones/registrar-compra"),
 })
 
 RUTAS_POR_USO = {USO_ASISTENTE: RUTAS_LECTURA, USO_ESCRITURA: RUTAS_ESCRITURA}
