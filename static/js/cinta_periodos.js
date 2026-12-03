@@ -54,8 +54,11 @@ function celda(p, indice, seleccionado, onSeleccionar) {
     boton.setAttribute('aria-pressed', String(seleccionado));
     if (p.en_curso) boton.classList.add('cinta-periodo-actual');
     if (!p.en_curso) boton.classList.add('cinta-periodo-futuro');
-    // Lo que queda en este periodo, sin arrastrar el efectivo ni los periodos anteriores: riesgo si gasta más de lo que ingresa
-    if (t.libre < 0) boton.classList.add('cinta-periodo-riesgo');
+    // Riesgo de verdad: el periodo termina sin dinero. Si gastó más de lo que ingresó pero lo traído lo cubre, no es una alarma (se explica abajo).
+    const cierre = t.saldo_al_cierre;
+    const cubiertoPorLoQueTraia = t.libre < 0 && cierre !== undefined && cierre >= 0;
+    if (cierre !== undefined ? cierre < 0 : t.libre < 0) boton.classList.add('cinta-periodo-riesgo');
+    else if (cubiertoPorLoQueTraia) boton.classList.add('cinta-periodo-cubierto');
 
     boton.append(
         el('span', 'cinta-periodo-rango', `${fechaCorta(p.inicio)} – ${fechaCorta(p.fin)}`),
@@ -71,7 +74,11 @@ function celda(p, indice, seleccionado, onSeleccionar) {
     boton.append(Object.assign(el('span', 'cinta-periodo-ingreso'), { innerHTML: ingresoDe(t) > 0 ? `Ingreso ${montoMxnHTML(ingresoDe(t))}` : '' }));
     // El libre del periodo no cuenta lo que ya se traía; el tablero sí. En el periodo en curso se muestra la suma para que las dos cifras cuadren a la vista.
     const traia = Number(t.saldo_inicial || 0);
-    if (p.en_curso && Math.abs(traia) >= 0.005 && t.saldo_al_cierre !== undefined) {
+    if (cubiertoPorLoQueTraia && traia > 0) {
+        boton.append(Object.assign(el('span', 'cinta-periodo-arrastre'), {
+            innerHTML: `Gastas más de lo que entra: lo cubren los ${montoMxnHTML(traia)} que traías y cierras en ${montoMxnHTML(cierre)}`,
+        }));
+    } else if (p.en_curso && Math.abs(traia) >= 0.005 && t.saldo_al_cierre !== undefined) {
         boton.append(Object.assign(el('span', 'cinta-periodo-arrastre'), {
             innerHTML: `${traia < 0 ? '−' : '+'} ${montoMxnHTML(Math.abs(traia))} que traías = ${montoMxnHTML(t.saldo_al_cierre)}`,
         }));

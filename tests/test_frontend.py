@@ -844,14 +844,15 @@ def test_cinta_periodos_pinta_libre_y_selecciona(navegador, base):
             };
         }""")
         assert resultado["n"] == 2, resultado
-        assert resultado["actual"] and resultado["riesgo"] and resultado["sinIngreso"], resultado
-        # Cada periodo muestra lo suyo (libre), no el saldo acumulado; y es riesgo si el periodo gasta más de lo que ingresa
+        # El segundo periodo gasta más de lo que ingresa (−$14,000) pero cierra con $5,000: no es riesgo, lo cubre lo que traía
+        assert resultado["actual"] and not resultado["riesgo"] and resultado["sinIngreso"], resultado
+        # Cada periodo muestra lo suyo (libre), no el saldo acumulado
         assert resultado["libre"] == "$13,201.00", resultado
         assert resultado["elegido"] == 1, resultado          # el clic avisa el índice elegido
         assert resultado["dias"] == "16" and resultado["presionado"] == "true", resultado
         # Solo el periodo en curso explica lo que se traía, para que cuadre con el efectivo del tablero (libre + traía = saldo)
         assert resultado["arrastre"].replace("\u00a0", " ") == "+ $6,799.00 que traías = $20,000.00", resultado
-        assert not resultado["arrastreFuturo"], resultado
+        assert resultado["arrastreFuturo"], "el periodo proyectado que gasta más de lo que entra explica con qué lo cubre"
         assert not errores, errores
     finally:
         ctx.close()
@@ -901,6 +902,34 @@ def test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_d
         }""")
         assert r[0] == {"oculta": False, "monto": "$5,000.00", "etiqueta": "Inicio del mes"}, r
         assert r[1]["oculta"] is True and r[1]["etiqueta"] == "Último cobro", r
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
+def test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo(navegador, base):
+    """El −$200 del periodo (ingresó $9,375.54 y salió $9,575.54) lo cubren los $200 que traía: cierra en $0, así que se explica y no es rojo. Con cierre negativo sí lo es."""
+    ctx, page, errores = _flujo_escenario(navegador, base)
+    try:
+        page.wait_for_selector("#periodo-libre:not(:empty)")
+        r = page.evaluate("""async () => {
+            const { renderCintaPeriodos } = await import('/static/js/cinta_periodos.js');
+            const foto = totales => {
+                const raiz = document.createElement('div');
+                document.body.appendChild(raiz);
+                renderCintaPeriodos(raiz, [{ inicio: '2026-11-30', fin: '2026-12-14', en_curso: true, totales }]);
+                const b = raiz.querySelector('.cinta-periodo');
+                const nota = b.querySelector('.cinta-periodo-arrastre');
+                return { riesgo: b.classList.contains('cinta-periodo-riesgo'), cubierto: b.classList.contains('cinta-periodo-cubierto'), nota: nota ? nota.textContent : '' };
+            };
+            const desglose = { ingresos: 9375.54, fijos: 4000, msi: 0, normales: 575.54, metas: 5000, libre: -200 };
+            return [foto({ ingresos: 0, fijos: 0, msi: 0, libre: -200, saldo_inicial: 200, saldo_al_cierre: 0, desglose }),
+                    foto({ ingresos: 0, fijos: 0, msi: 0, libre: -200, saldo_inicial: 150, saldo_al_cierre: -50, desglose }),
+                    foto({ ingresos: 0, fijos: 0, msi: 0, libre: 300, saldo_inicial: 0, saldo_al_cierre: 300, desglose: { ...desglose, libre: 300 } })];
+        }""")
+        assert r[0]["riesgo"] is False and r[0]["cubierto"] is True and "lo cubren los $200.00 que traías" in r[0]["nota"] and "$0.00" in r[0]["nota"], r[0]
+        assert r[1]["riesgo"] is True and r[1]["cubierto"] is False, r[1]
+        assert r[2]["riesgo"] is False and r[2]["cubierto"] is False, r[2]
         assert not errores, errores
     finally:
         ctx.close()
@@ -3521,6 +3550,7 @@ if __name__ == "__main__":
                 (test_inversion_nueva_aparece_en_el_portafolio, lambda: test_inversion_nueva_aparece_en_el_portafolio(navegador, base)),
                 (test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo, lambda: test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(navegador, base)),
                 (test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes, lambda: test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes(navegador, base)),
+                (test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo, lambda: test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo(navegador, base)),
                 (test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion, lambda: test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion(navegador, base)),
                 (test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos, lambda: test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base)),
                 (test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion, lambda: test_tipo_de_activo_se_elige_al_registrar_y_al_editar_y_alimenta_la_distribucion(navegador, base)),

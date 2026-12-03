@@ -524,6 +524,7 @@
 }
 
 :root .cinta-periodo-riesgo .cinta-periodo-libre { color: var(--danger-text); }
+:root .cinta-periodo-cubierto .cinta-periodo-libre { color: var(--warning-text); }
 
 :root .cinta-barra {
     display: flex;
