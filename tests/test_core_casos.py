@@ -649,6 +649,38 @@ def test_los_pesos_despues_de_comprar_mueven_la_posicion_y_su_tipo():
     assert vacia["posiciones"][0]["peso_antes_pct"] == 0.0 and vacia["posiciones"][0]["peso_despues_pct"] == 100.0
 
 
+def test_sincronizar_sin_actualizar_el_ingreso_calcula_el_porcentaje_de_cada_modo_sobre_el_ingreso_de_la_persona():
+    """El recálculo final de porcentajes solo corre al actualizar el ingreso: sin él, cada modo debe calcular bien el suyo (y no tocar tarjetas ajenas)."""
+    for modo, esperado in (("unificado", {"Gastos Fijos": (3500.0, 17.5), "Compras a Meses (MSI)": (200.0, 1.0)}),
+                           ("individual", {"Renta": (3000.0, 15.0), "Luz": (500.0, 2.5), "Tablet (MSI)": (200.0, 1.0)}),
+                           ("categoria", {"Vivienda": (3000.0, 15.0), "Servicios": (500.0, 2.5), "Compras a meses": (200.0, 1.0)})):
+        conn = _bd()
+        _presupuesto_con_fijos(conn)
+        conn.execute("UPDATE presupuesto_config SET ingreso_base = ? WHERE id = 1", (a_centavos(20000),))
+        conn.execute("INSERT INTO presupuesto_tarjetas (nombre, porcentaje, monto, notas, orden) VALUES ('Ajena', 99, ?, 'mía', 1)", (a_centavos(1000),))
+        conn.commit()
+        core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo=modo, actualizar_ingreso=False)
+        tarjetas = _tarjetas(conn)
+        assert {n: v[:2] for n, v in tarjetas.items() if n != "Ajena"} == esperado, (modo, tarjetas)
+        assert tarjetas["Ajena"][:2] == (1000.0, 99.0), "una tarjeta que la persona armó no se recalcula"
+
+
+def test_sincronizar_sin_ingreso_fijo_conserva_el_ingreso_del_presupuesto_y_las_notas_traen_a_lo_mas_tres_nombres():
+    conn = _bd()
+    ids = _presupuesto_con_fijos(conn)
+    conn.execute("DELETE FROM recurrentes WHERE id = ?", (ids["nomina"],))
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = ? WHERE id = 1", (a_centavos(20000),))
+    for nombre in ("Agua", "Gas", "Internet"):
+        conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                     "VALUES (?, 'gasto', ?, 'mensual', 1, '2027-01-01', 5, 1)", (nombre, a_centavos(100)))
+    conn.commit()
+    core.sincronizar_fijos_presupuesto_core(conn.cursor(), modo="categoria")
+    assert conn.execute("SELECT ingreso_base FROM presupuesto_config WHERE id = 1").fetchone()["ingreso_base"] == 20000.0, "sin ingreso fijo no se borra el ingreso"
+    tarjetas = _tarjetas(conn)
+    assert tarjetas["Servicios"][:2] == (800.0, 4.0), tarjetas   # Luz 500 + Agua + Gas + Internet, sobre $20,000
+    assert tarjetas["Servicios"][3] == "Luz, Agua, Gas", "la nota nombra a lo más tres"
+
+
 def _todas():
     return [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
 

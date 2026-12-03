@@ -28,6 +28,8 @@ OBJETIVO = "finanzas_core.py"
 SUITES = [
     ["python3", "tests/test_core_casos.py"],
     ["python3", "tests/test_fijos_metas.py"],
+    ["python3", "tests/test_periodo_actual.py"],
+    ["python3", "tests/test_periodos_bordes.py"],
     ["python3", "tests/test_propiedades.py"],
     ["python3", "tests/test_escenario_api.py"],
     ["python3", "tests/test_api_aislamiento.py"],

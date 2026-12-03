@@ -470,6 +470,31 @@ def propiedad_los_cobros_en_ventana_cuentan_lo_mismo_que_enumerar(frecuencia, di
     assert core._cobros_en_ventana({"proxima_fecha": None, "frecuencia": frecuencia, "dia": dia}, inicio, fin) == 0
 
 
+@settings(parent=AJUSTES, max_examples=400)
+@given(st.sampled_from(FRECUENCIAS), st.integers(min_value=1, max_value=31), st.dates(min_value=date(2026, 3, 1), max_value=date(2027, 6, 30)),
+       st.integers(min_value=-120, max_value=120), st.integers(min_value=0, max_value=120))
+def propiedad_los_cobros_en_ventana_tambien_cuentan_los_que_ya_pasaron(frecuencia, dia, proxima, desplazamiento, largo):
+    """Aunque la ventana empiece antes de la próxima fecha, cuenta los cobros del calendario (día a día), no solo los que siguen."""
+    if frecuencia == "mensual":
+        proxima = proxima.replace(day=min(dia, calendar.monthrange(proxima.year, proxima.month)[1]))
+    elif frecuencia == "quincenal":
+        ultimo = calendar.monthrange(proxima.year, proxima.month)[1]
+        proxima = proxima.replace(day=15 if proxima.day <= 15 else ultimo)
+    inicio = proxima + timedelta(days=desplazamiento)
+    fin = inicio + timedelta(days=largo)
+
+    def es_cobro(d):
+        ultimo = calendar.monthrange(d.year, d.month)[1]
+        if frecuencia == "semanal":
+            return (d - proxima).days % 7 == 0
+        if frecuencia == "quincenal":
+            return d.day in (15, ultimo)
+        return d.day == min(dia, ultimo)
+    esperado = sum(1 for k in range((fin - inicio).days + 1) if es_cobro(inicio + timedelta(days=k)))
+    ingreso = {"proxima_fecha": proxima.isoformat(), "frecuencia": frecuencia, "dia": dia}
+    assert core._cobros_en_ventana(ingreso, inicio, fin) == esperado, (ingreso, inicio, fin)
+
+
 @settings(parent=AJUSTES, max_examples=200)
 @given(st.integers(min_value=1, max_value=500000), st.integers(min_value=0, max_value=500000), st.booleans())
 def propiedad_pasar_un_gasto_a_una_meta_no_cambia_el_efectivo_y_devolverlo_deja_todo_igual(monto_c, ya_ahorrado_c, con_fijo):

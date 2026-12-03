@@ -919,6 +919,42 @@ def test_borrar_un_deposito_con_un_retiro_posterior_se_rechaza_aunque_el_saldo_d
     assert _guardado(conn, meta) == 200.0
 
 
+def test_exportar_no_crea_una_nomina_de_cero_exporta_una_tarjeta_de_un_peso_y_solo_es_msi_quien_tiene_tipo_y_cuotas():
+    vacio = _bd()
+    vacio.execute("UPDATE presupuesto_config SET ingreso_base = 0, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    vacio.commit()
+    exportar_presupuesto_a_fijos_core(vacio.cursor(), incluir_ingreso=True, fecha_base=date(2026, 10, 1))
+    assert _filas(vacio, "SELECT COUNT(*) AS n FROM recurrentes")[0]["n"] == 0, "un ingreso de $0 no crea una nómina de $0"
+    conn = _bd()
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, unidad_orden) VALUES ('Un peso', 'home', 'blue', 0, 100, 1)")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, unidad_orden, tipo, msi_cuotas) VALUES ('Sin cuotas', 'home', 'blue', 0, 20000, 1, 'msi', NULL)")
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, unidad_orden, tipo, msi_cuotas) VALUES ('Resto de cuotas', 'home', 'blue', 0, 30000, 1, 'normal', 6)")
+    conn.execute("UPDATE presupuesto_unidades SET dia_pago = 5 WHERE orden = 1")
+    conn.commit()
+    exportar_presupuesto_a_fijos_core(conn.cursor(), incluir_ingreso=False, fecha_base=date(2026, 10, 1))
+    conn.commit()
+    fijos = {f["descripcion"]: f for f in _filas(conn, "SELECT * FROM recurrentes")}
+    assert set(fijos) == {"Un peso", "Sin cuotas", "Resto de cuotas"}
+    assert fijos["Un peso"]["monto"] == 1.0
+    assert fijos["Sin cuotas"]["total_cuotas"] is None and fijos["Resto de cuotas"]["total_cuotas"] is None, "sin tipo msi y cuotas no es compra a meses"
+
+
+def test_exportar_una_tarjeta_dividida_crea_un_fijo_por_parte_con_dinero_y_una_sola_parte_usa_su_dia():
+    import json
+    conn = _bd()
+    conn.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
+    dividida = json.dumps([{"nombre": "Primera", "monto": 700, "dia": 3}, {"nombre": "Segunda", "monto": 300, "dia": 18}, {"nombre": "Vacía", "monto": 0, "dia": 25}])
+    una = json.dumps([{"nombre": "Única", "monto": 400, "dia": 9}, {"nombre": "Vacía", "monto": 0, "dia": 25}])
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, distribucion_subperiodos) VALUES ('Casa', 'home', 'blue', 0, 100000, ?)", (dividida,))
+    conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, distribucion_subperiodos) VALUES ('Auto', 'home', 'blue', 0, 40000, ?)", (una,))
+    conn.commit()
+    exportar_presupuesto_a_fijos_core(conn.cursor(), incluir_ingreso=False, fecha_base=date(2026, 10, 1))
+    conn.commit()
+    fijos = {f["descripcion"]: (f["monto"], f["dia"], f["proxima_fecha"]) for f in _filas(conn, "SELECT * FROM recurrentes")}
+    assert fijos == {"Casa (Primera)": (700.0, 3, "2026-10-03"), "Casa (Segunda)": (300.0, 18, "2026-10-18"), "Auto": (400.0, 9, "2026-10-09")}, fijos
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import descubrir, ejecutar

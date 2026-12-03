@@ -147,6 +147,86 @@ def test_el_resumen_suma_metas_e_inversiones_en_el_patrimonio():
     assert en_usd["inversiones"] == 30 and en_usd["patrimonio_neto"] == 80, (en_usd["inversiones"], en_usd["patrimonio_neto"])
 
 
+def test_calcular_periodos_separa_fijos_msi_pagado_y_por_pagar_con_valores_distintos():
+    """Con un fijo ya cargado ($100), una cuota MSI programada ($50) y un gasto suelto ($30): fijos 100, MSI 50, suma 150, pagado 130, por pagar 50."""
+    conn = _bd()
+    _nomina(conn, "2027-01-01", "mensual", 1)
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Gimnasio', 'gasto', ?, 'mensual', 10, '2027-01-10', 1, 1)", (a_centavos(100),))
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, monto_total, total_cuotas, cuotas_generadas, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Tablet', 'gasto', ?, ?, 3, 0, 'mensual', 20, '2026-12-20', 1, 1)", (a_centavos(50), a_centavos(150)))
+    conn.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id, recurrente_id, rubro) VALUES ('2026-12-10', ?, 'gasto', 1, 2, 'fijos')", (a_centavos(100),))
+    conn.commit()
+    _mov(conn, "2026-12-12", 30, "gasto")
+    g = calcular_periodos(conn, date(2026, 12, 15), 1)["periodos"][0]["gastos"]
+    assert (g["normales"], g["fijos"], g["msi"], g["fijos_y_msi"], g["pagado"], g["por_pagar"], g["total"]) == (30, 100, 50, 150, 130, 50, 180), g
+
+
+def test_las_cuotas_programadas_marcan_la_primera_y_numeran_las_siguientes_y_los_pausados_muestran_su_siguiente_cuota():
+    conn = _bd()
+    _nomina(conn, "2026-12-01", "mensual", 1)
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, monto_total, total_cuotas, cuotas_generadas, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Tablet', 'gasto', ?, ?, 4, 1, 'mensual', 20, '2026-12-20', 1, 1)", (a_centavos(50), a_centavos(200)))
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, monto_total, total_cuotas, cuotas_generadas, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Pausada', 'gasto', ?, ?, 6, 2, 'mensual', 5, '2027-01-05', 1, 0)", (a_centavos(10), a_centavos(60)))
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, monto_total, total_cuotas, cuotas_generadas, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Terminada', 'gasto', ?, ?, 6, 6, 'mensual', 5, '2027-01-05', 1, 0)", (a_centavos(10), a_centavos(60)))
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Suscripción', 'gasto', ?, 'mensual', 8, '2027-01-08', 1, 0)", (a_centavos(99),))
+    conn.commit()
+    r = fijos_por_periodo(conn, date(2026, 12, 15), 2)
+    cuotas = [(i["descripcion"], i["cuota"], i["primera_de_su_fijo"], i["fecha"]) for p in r["periodos"] for i in p["items"] if i["descripcion"] == "Tablet"]
+    assert cuotas == [("Tablet", 2, True, "2026-12-20"), ("Tablet", 3, False, "2027-01-20")], cuotas
+    pausados = {p["descripcion"]: p["cuota"] for p in r["pausados"]}
+    assert pausados == {"Pausada": 3, "Suscripción": None}, pausados   # la terminada no aparece; la de 2/6 sigue en la 3
+
+
+def test_el_periodo_actual_cuenta_los_dias_hasta_el_cobro_y_solo_lo_que_aun_no_pasa():
+    from finanzas_core import calcular_periodo_actual
+    conn = _bd()
+    _nomina(conn, "2027-01-01", "mensual", 1)
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Hoy', 'gasto', ?, 'mensual', 5, '2026-12-05', 1, 1)", (a_centavos(40),))
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES ('Mañana', 'gasto', ?, 'mensual', 6, '2026-12-06', 1, 1)", (a_centavos(25),))
+    conn.commit()
+    p = calcular_periodo_actual(conn, date(2026, 12, 5), 500.0)
+    assert (p["inicio"], p["fin"], p["dias_totales"], p["dias_restantes"]) == ("2026-12-01", "2027-01-01", 31, 27), p
+    assert [e["descripcion"] for e in p["eventos"]] == ["Mañana"], "un cargo de hoy ya cuenta como del día, no como comprometido"
+    assert p["comprometido"] == 25 and p["disponible"] == 500 and p["libre"] == 500 + p["por_recibir"] - 25, p
+    ultimo = calcular_periodo_actual(conn, date(2027, 1, 1), 500.0)
+    assert ultimo["inicio"] == "2027-01-01" and ultimo["dias_restantes"] > 0
+    sin_ingreso = calcular_periodo_actual(_bd(), date(2026, 12, 31), 0.0)
+    assert sin_ingreso["dias_restantes"] == 0 and sin_ingreso["dias_totales"] >= 1, sin_ingreso
+
+
+def test_el_ultimo_dia_del_periodo_sigue_en_curso_en_todas_las_vistas_y_una_msi_ya_cargada_cuenta_como_pagada():
+    conn = _bd()
+    hoy = date(2026, 12, 31)
+    assert [p["en_curso"] for p in fijos_por_periodo(conn, hoy, 2)["periodos"]] == [True, False]
+    assert [(p["inicio"], p["en_curso"]) for p in historial_por_periodos(conn, hoy)["periodos"][:1]] == []   # sin movimientos no hay historial
+    _mov(conn, "2026-12-10", 10, "gasto")
+    hist = historial_por_periodos(conn, hoy)["periodos"]
+    assert hist[0]["inicio"] == "2026-12-01" and hist[0]["en_curso"] is True, hist[0]
+    primero = _bd()
+    _mov(primero, "2026-12-10", 10, "gasto")
+    hist = historial_por_periodos(primero, date(2026, 12, 1))["periodos"]
+    assert hist[0]["inicio"] == "2026-12-01" and hist[0]["en_curso"] is True, "el primer día del periodo ya es de ese periodo"
+    # Una cuota MSI ya cargada suma a lo pagado junto con un fijo y un gasto suelto
+    conn2 = _bd()
+    _nomina(conn2, "2027-01-01", "mensual", 1)
+    conn2.execute("INSERT INTO recurrentes (descripcion, tipo, monto, monto_total, total_cuotas, cuotas_generadas, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                  "VALUES ('Tablet', 'gasto', ?, ?, 3, 1, 'mensual', 20, '2027-01-20', 1, 1)", (a_centavos(50), a_centavos(150)))
+    conn2.execute("INSERT INTO recurrentes (descripcion, tipo, monto, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                  "VALUES ('Gimnasio', 'gasto', ?, 'mensual', 10, '2027-01-10', 1, 1)", (a_centavos(100),))
+    conn2.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id, recurrente_id, rubro) VALUES ('2026-12-20', ?, 'gasto', 1, 1, 'msi')", (a_centavos(50),))
+    conn2.execute("INSERT INTO transacciones (fecha, monto, tipo, categoria_id, recurrente_id, rubro) VALUES ('2026-12-10', ?, 'gasto', 1, 2, 'fijos')", (a_centavos(100),))
+    conn2.commit()
+    _mov(conn2, "2026-12-12", 30, "gasto")
+    g = calcular_periodos(conn2, date(2026, 12, 25), 1)["periodos"][0]["gastos"]
+    assert (g["msi"], g["fijos"], g["normales"], g["pagado"], g["por_pagar"]) == (50, 100, 30, 180, 0), g
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import descubrir, ejecutar
