@@ -130,8 +130,11 @@ export function establecerSesionActiva(user, token) {
     if (vistaLogin) vistaLogin.classList.add('hidden');
     if (vistaApp) vistaApp.classList.remove('hidden');
 
-    if (window.location.hash !== '#app') {
-        history.pushState(null, '', '#app');
+    // La dirección de la app es /app: si ya está ahí no se le agrega «#app» (quedaba /app#app); desde la raíz o el login se pasa a /app
+    if (window.location.pathname.toLowerCase().replace(/\/+$/, '') !== '/app') {
+        history.pushState(null, '', '/app');
+    } else if (window.location.hash) {
+        history.replaceState(null, '', '/app');
     }
 
     // Datos de la persona en el botón y el menú de usuario

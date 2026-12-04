@@ -935,6 +935,24 @@ def test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no
         ctx.close()
 
 
+def test_la_direccion_de_la_app_es_solo_app_sin_repetir_el_nombre_en_el_hash(navegador, base):
+    """Entrando desde /app queda /app (antes /app#app), y desde la raíz o el login se pasa a /app; Atrás vuelve a la presentación sin romper nada."""
+    ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
+    try:
+        _login(page, base)
+        page.wait_for_selector("#periodo-libre:not(:empty)")
+        assert page.evaluate("location.pathname + location.hash") == "/app", page.evaluate("location.href")
+        page.goto(base + "/app")                                  # recargar: sigue siendo /app, sin hash
+        page.wait_for_selector("#periodo-libre:not(:empty)")
+        assert page.evaluate("location.pathname + location.hash") == "/app"
+        page.goto(base + "/app#app")                              # un enlace viejo con el hash repetido se limpia
+        page.wait_for_selector("#periodo-libre:not(:empty)")
+        assert page.evaluate("location.pathname + location.hash") == "/app"
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
 def test_inicio_cinta_muestra_el_flujo_de_cada_periodo_y_el_hero_el_efectivo(navegador, base):
     ctx, page, errores = _flujo_escenario(navegador, base)
     try:
@@ -3550,6 +3568,7 @@ if __name__ == "__main__":
                 (test_inversion_nueva_aparece_en_el_portafolio, lambda: test_inversion_nueva_aparece_en_el_portafolio(navegador, base)),
                 (test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo, lambda: test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(navegador, base)),
                 (test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes, lambda: test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes(navegador, base)),
+                (test_la_direccion_de_la_app_es_solo_app_sin_repetir_el_nombre_en_el_hash, lambda: test_la_direccion_de_la_app_es_solo_app_sin_repetir_el_nombre_en_el_hash(navegador, base)),
                 (test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo, lambda: test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo(navegador, base)),
                 (test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion, lambda: test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion(navegador, base)),
                 (test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos, lambda: test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base)),
