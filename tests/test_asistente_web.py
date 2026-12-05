@@ -155,9 +155,11 @@ def test_la_api_interna_web_exige_secreto_y_pase_y_solo_da_lectura(client):
         assert r.status_code == 404, (invalido, r.status_code)
     assert servicio.reservar_cupo(p) is None
     servicio.sumar_tokens(p, 25)
-    assert client.post("/internal/asistente/web/uso", json={"pase": p, "tokens": 100_001}, headers={"X-Asistente-Secreto": SECRETO}).status_code == 422, "tope por llamada"
+    assert client.post("/internal/asistente/web/uso", json={"pase": p, "tokens": 500_001}, headers={"X-Asistente-Secreto": SECRETO}).status_code == 422, "tope por llamada"
     from asistente.cupo import Cupo
     assert Cupo().uso(uid)["tokens"] == 25 and Cupo().uso(otro)["tokens"] == 0, "el uso se anota a la cuenta del pase"
+    assert client.post("/internal/asistente/web/uso", json={"pase": p, "tokens": 150_000}, headers={"X-Asistente-Secreto": SECRETO}).status_code == 200, "un turno caro SÍ se cuenta"
+    assert Cupo().uso(uid)["tokens"] == 150_025, "y suma completo al día"
     # Cuenta desactivada: ni token ni cupo
     master_db.set_user_status(uid, 0)
     for ruta, cuerpo in (("/token", {"pase": p}), ("/cupo", {"pase": p}), ("/uso", {"pase": p, "tokens": 1})):

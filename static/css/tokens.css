@@ -90,6 +90,7 @@
     --success-text: #276B4E;
     --danger-text: #A63A47;
     --warning-text: #85580E;
+    --cubierto-text: #B4531A;   /* un periodo que gasta más de lo que ingresa pero lo cubre lo que traía: naranja quemado, que no se confunda con el dorado de la marca */
 
     /* Inversiones: azul acero; "indigo" histórico se alinea al champán */
     --indigo-color: #7A6431;
@@ -170,6 +171,7 @@
     --success-text: var(--success-color);
     --danger-text: var(--danger-color);
     --warning-text: var(--warning-color);
+    --cubierto-text: var(--warning-color);
 
     --indigo-color: #C9B37E;
     --indigo-subtle: rgba(201, 179, 126, 0.09);

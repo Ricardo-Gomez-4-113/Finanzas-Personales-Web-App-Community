@@ -24,7 +24,7 @@ router = APIRouter(prefix="/internal/asistente", include_in_schema=False)
 
 LARGO_MINIMO_SECRETO = 32
 MAX_FALLOS_POR_IP = 20
-MAX_TOKENS_POR_LLAMADA = 100_000   # un turno real gasta unos miles; así un servicio comprometido no agota de golpe el día de una cuenta
+MAX_TOKENS_POR_LLAMADA = 500_000   # un turno real gasta unos miles. El motor corta un turno que pasa de 250,000 (motor.MAX_TOKENS_POR_TURNO): si este tope fuera menor, lo gastado de más se rechazaba con 422 y no se contaba en el día
 # El bot llega directo por la red de Docker; el tráfico que pasa por un proxy o túnel inversor trae alguna de estas cabeceras
 CABECERAS_DE_PROXY = ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded", "cf-ray", "true-client-ip")
 

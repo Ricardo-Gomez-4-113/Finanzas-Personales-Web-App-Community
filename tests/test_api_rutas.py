@@ -39,6 +39,12 @@ import master_db  # noqa: E402
 import security  # noqa: E402
 from main import app  # noqa: E402
 import routers.inversiones as rinversiones  # noqa: E402
+from finanzas_core import ahora_local  # noqa: E402
+
+
+def _hoy_de_la_app():
+    """La fecha de hoy según la app (hora de México), no la del contenedor (UTC): de noche en México la del contenedor ya es mañana y «hoy» sería futuro."""
+    return ahora_local().date()
 from contextlib import contextmanager  # noqa: E402
 
 PASS = "Passw0rd#Test1"
@@ -257,7 +263,7 @@ def test_la_meta_se_mantiene_igual_en_la_tarjeta_y_en_sus_fijos_y_un_gasto_pasa_
     from datetime import date
     _crear_usuario("ruta_meta_sync")
     h = _login(client, "ruta_meta_sync")
-    hoy = date.today().isoformat()
+    hoy = _hoy_de_la_app().isoformat()
     assert client.put("/api/presupuesto/config", json={"ingreso_base": 10000, "frecuencia": "mensual", "subdivision_tipo": "ninguna"}, headers=h).status_code == 200
     tarjeta = client.post("/api/presupuesto/tarjetas", json={"nombre": "NU", "monto": 500, "unidad_orden": 1}, headers=h)
     assert tarjeta.status_code in (200, 201), tarjeta.text
@@ -340,7 +346,7 @@ def test_peticiones_simultaneas_no_dejan_el_saldo_negativo_ni_dinero_sin_movimie
         return resultados
 
     try:
-        hoy = date.today().isoformat()
+        hoy = _hoy_de_la_app().isoformat()
         _crear_usuario("ruta_simultaneo")
         h = _login(client, "ruta_simultaneo")
         cat_in = next(c["id"] for c in client.get("/api/categorias", headers=h).json() if c["tipo"] == "ingreso")
@@ -599,7 +605,7 @@ def test_tarjeta_del_presupuesto_se_vincula_a_su_meta_por_id(client):
 
 def test_recurrentes_listar_editar_saltar_y_borrar(client):
     from datetime import date
-    hoy = date.today().isoformat()   # relativo a hoy: una compra a 3 meses fechada en el pasado ya habría terminado
+    hoy = _hoy_de_la_app().isoformat()   # relativo a hoy: una compra a 3 meses fechada en el pasado ya habría terminado
     _crear_usuario("ruta_rec")
     h = _login(client, "ruta_rec")
     ingreso = client.post("/api/recurrentes", json={"descripcion": "Sueldo", "tipo": "ingreso", "monto": 10000, "frecuencia": "quincenal", "fecha_inicio": hoy, "categoria_id": 12}, headers=h).json()["id"]
@@ -1027,7 +1033,7 @@ def test_moneda_base_eur_convierte_gastos_y_excel(client):
 
     _crear_usuario("ruta_eur")
     h = _login(client, "ruta_eur")
-    hoy = date.today().isoformat()
+    hoy = _hoy_de_la_app().isoformat()
     assert client.post("/api/transacciones", json={"fecha": hoy, "monto": 1000, "tipo": "ingreso", "categoria_id": 12, "descripcion": "base-eur"}, headers=h).status_code in (200, 201)
     assert client.post("/api/transacciones", json={"fecha": hoy, "monto": 100, "tipo": "gasto", "categoria_id": 2, "descripcion": "gasto-eur"}, headers=h).status_code in (200, 201)
     tasas = {"MXN": 20.0, "EUR": 0.5}
@@ -1055,7 +1061,7 @@ def test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur(c
 
     _crear_usuario("ruta_excel_eur")
     h = _login(client, "ruta_excel_eur")
-    hoy = date.today().isoformat()
+    hoy = _hoy_de_la_app().isoformat()
     assert client.post("/api/recurrentes", json={"descripcion": "Sueldo", "tipo": "ingreso", "frecuencia": "mensual", "monto": 1000, "fecha_inicio": hoy, "categoria_id": 12}, headers=h).status_code == 201
     assert client.post("/api/rendimiento", json={"nombre": "Ahorro", "capital": 2000, "tasa_anual": 0, "fecha_inicio": hoy}, headers=h).status_code == 201
     with _parchar(export_service, obtener_tasas_cambio=lambda: {"MXN": 20.0, "EUR": 0.5}):
@@ -1105,7 +1111,7 @@ def test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client):
 
     _crear_usuario("ruta_excel_texto")
     h = _login(client, "ruta_excel_texto")
-    hoy = date.today().isoformat()
+    hoy = _hoy_de_la_app().isoformat()
     assert client.post("/api/transacciones", json={"fecha": hoy, "monto": 100, "tipo": "ingreso", "categoria_id": 12, "descripcion": "=1+1"}, headers=h).status_code in (200, 201)
     assert client.post("/api/apartados", json={"nombre": "=2+2", "tipo": "libre"}, headers=h).status_code == 201
     assert client.post("/api/inversiones", json={"ticker": "=SUM", "cantidad": 1, "precio_promedio": 1, "precio_actual": 1, "moneda": "USD"}, headers=h).status_code == 201

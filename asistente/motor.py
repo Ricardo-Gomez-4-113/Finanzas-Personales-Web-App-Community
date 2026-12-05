@@ -16,6 +16,7 @@ MAX_SEGUNDOS_POR_TURNO = 60   # un turno lento no bloquea al bot (que atiende a 
 MAX_LLAMADAS_POR_RONDA = 4
 MAX_LLAMADAS_POR_TURNO = 10
 MAX_MENSAJES = 20     # historial que se conserva entre turnos (10 turnos)
+MAX_TOKENS_POR_TURNO = 250_000   # un turno que ya gastó esto no sigue a otra ronda (cada ronda reenvía la foto o el audio completos)
 MAX_TEXTO_USUARIO = 2000
 MAX_ADJUNTOS = 2      # fotos o audios por mensaje
 
@@ -156,6 +157,9 @@ class Motor:
                 historial.pop()          # el mensaje no se contestó: no queda en el historial
                 return Turno("No pude contestar ahora, intenta en un momento.", usadas, propuestas, tokens, error=type(error).__name__)
             tokens += max(0, int(getattr(respuesta, "tokens", 0) or 0))
+            if tokens > MAX_TOKENS_POR_TURNO and respuesta.llamadas:
+                historial.pop()
+                return Turno("Esa consulta salió demasiado larga y la detuve. Prueba con algo más corto o sin archivo.", usadas, propuestas, tokens, error="TurnoDemasiadoCaro")
             if not respuesta.llamadas:
                 final = respuesta.texto.strip() or final
                 # Cifras que no están en la pregunta ni en la fecha y ninguna consulta en este turno: el modelo las inventó o las

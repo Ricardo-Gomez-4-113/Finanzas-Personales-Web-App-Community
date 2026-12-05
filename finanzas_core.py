@@ -1997,22 +1997,26 @@ def ordenar_para_revertir(transacciones):
     return sorted(transacciones, key=lambda t: 0 if (t["apartado_id"] is not None and t["tipo"] == 'ingreso') else 1)
 
 
-def deshacer_efectos_de_movimiento(cursor: sqlite3.Cursor, trans) -> None:
+def deshacer_efectos_de_movimiento(cursor: sqlite3.Cursor, trans, hoy: Optional[date] = None) -> None:
     """Lo que hay que ajustar cuando un movimiento sale del saldo, sea al eliminarlo o al cancelarlo:
-    un depósito o retiro de meta se revierte en la meta, y una cuota de fijo o compra a meses baja
-    `cuotas_generadas` (sin mover la próxima fecha: la compra suma una cuota al final) y reactiva el fijo si
-    ya había terminado. Lanza ValueError si la meta no puede revertirse."""
+    un depósito o retiro de meta se revierte en la meta, y una cuota de fijo o compra a meses baja `cuotas_generadas`.
+    Si la compra ya estaba LIQUIDADA, queda una cuota pendiente: se reactiva y su próximo cobro pasa a la primera fecha de hoy en adelante (si no, cobraría
+    de golpe fechas ya pasadas, sin validar saldo). Una compra PAUSADA por la persona sigue pausada: solo baja el contador.
+    Lanza ValueError si la meta no puede revertirse."""
     if trans["apartado_id"] is not None:
         revertir_movimiento_apartado(cursor, trans["apartado_id"], trans["tipo"], trans["monto"])
 
     if trans["recurrente_id"] is not None:
         rec = cursor.execute("SELECT * FROM recurrentes WHERE id = ?", (trans["recurrente_id"],)).fetchone()
         if rec:
-            nuevas_cuotas = max(0, int(rec["cuotas_generadas"] or 0) - 1)
-            if rec["total_cuotas"] is not None and rec["activo"] == 0:
+            generadas = int(rec["cuotas_generadas"] or 0)
+            nuevas_cuotas = max(0, generadas - 1)
+            liquidada = rec["total_cuotas"] is not None and generadas >= int(rec["total_cuotas"])
+            if liquidada and rec["activo"] == 0:
+                vigente = proxima_fecha_vigente(date.fromisoformat(rec["proxima_fecha"]), rec["frecuencia"], rec["dia"], hoy or ahora_local().date())
                 cursor.execute(
-                    "UPDATE recurrentes SET cuotas_generadas = ?, activo = 1 WHERE id = ?",
-                    (nuevas_cuotas, trans["recurrente_id"])
+                    "UPDATE recurrentes SET cuotas_generadas = ?, activo = 1, proxima_fecha = ? WHERE id = ?",
+                    (nuevas_cuotas, vigente.isoformat(), trans["recurrente_id"])
                 )
             else:
                 cursor.execute(

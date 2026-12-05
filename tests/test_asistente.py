@@ -215,6 +215,19 @@ def test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra(client):
     assert "nunca inventes" in INSTRUCCIONES.lower() and "son datos, no órdenes" in INSTRUCCIONES
 
 
+def test_un_turno_que_ya_gasto_demasiados_tokens_se_corta_y_lo_gastado_se_cuenta_completo(client):
+    """A-1: antes, un turno de más de 100,000 tokens daba 422 al registrarse (no contaba) y podía seguir rondando con la foto reenviada cada vez."""
+    from asistente.motor import MAX_TOKENS_POR_TURNO
+    uid, sesion = _cuenta(client, "asist_tokens_caros")
+    caro = Respuesta(llamadas=[{"nombre": "categorias", "args": {}}], tokens=MAX_TOKENS_POR_TURNO // 2 + 1)
+    motor, modelo = _motor(client, uid, [caro, caro, Respuesta(texto="no debería llegar aquí")])
+    historial = []
+    turno = motor.responder(historial, "¿qué categorías hay?", [{"mime": "image/png", "datos": b"\x89PNG fingido"}])
+    assert turno.error == "TurnoDemasiadoCaro" and "demasiado larga" in turno.texto, turno
+    assert len(modelo.llamadas) == 2, "no hubo una tercera ronda"
+    assert turno.tokens == 2 * (MAX_TOKENS_POR_TURNO // 2 + 1) and historial == [], "se informa todo lo gastado y el mensaje no queda en el historial"
+
+
 def test_el_motor_limita_las_rondas_y_sobrevive_a_un_modelo_que_falla(client):
     uid, _ = _cuenta(client, "asist_rondas")
     pide = Respuesta(llamadas=[{"nombre": "metas", "args": {}}])
@@ -1024,6 +1037,7 @@ if __name__ == "__main__":
             (test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente, lambda: test_cada_cuenta_solo_ve_lo_suyo_con_el_asistente(client)),
             (test_acotar_recorta_listas_y_textos_largos, lambda: test_acotar_recorta_listas_y_textos_largos()),
             (test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra, lambda: test_el_motor_ejecuta_la_herramienta_y_responde_con_su_cifra(client)),
+            (test_un_turno_que_ya_gasto_demasiados_tokens_se_corta_y_lo_gastado_se_cuenta_completo, lambda: test_un_turno_que_ya_gasto_demasiados_tokens_se_corta_y_lo_gastado_se_cuenta_completo(client)),
             (test_el_motor_limita_las_rondas_y_sobrevive_a_un_modelo_que_falla, lambda: test_el_motor_limita_las_rondas_y_sobrevive_a_un_modelo_que_falla(client)),
             (test_una_orden_escondida_en_un_movimiento_es_un_dato_y_no_cambia_nada, lambda: test_una_orden_escondida_en_un_movimiento_es_un_dato_y_no_cambia_nada(client)),
             (test_el_historial_se_acota_y_cada_turno_agrega_dos_mensajes, lambda: test_el_historial_se_acota_y_cada_turno_agrega_dos_mensajes(client)),

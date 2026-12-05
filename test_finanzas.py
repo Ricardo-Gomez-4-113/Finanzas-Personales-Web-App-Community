@@ -983,7 +983,10 @@ def test_cancelar_una_cuota_baja_cuotas_generadas_y_reactiva_el_fijo_terminado()
     conn.commit()
     eliminar_transaccion(id_cuota, conn, modo="cancelar")
     rec = cur.execute("SELECT cuotas_generadas, activo, proxima_fecha FROM recurrentes WHERE id = 1").fetchone()
-    assert rec["cuotas_generadas"] == 2 and rec["activo"] == 1 and rec["proxima_fecha"] == '2026-11-15', dict(rec)
+    from finanzas_core import ahora_local
+    # La cuota que queda pendiente se cobra desde hoy en adelante, en el día de la compra (el 15): no con la fecha de noviembre, ya pasada
+    assert rec["cuotas_generadas"] == 2 and rec["activo"] == 1, dict(rec)
+    assert rec["proxima_fecha"] >= ahora_local().date().isoformat() and rec["proxima_fecha"].endswith("-15"), dict(rec)
     assert cur.execute("SELECT recurrente_id FROM transacciones_canceladas").fetchone()["recurrente_id"] == 1
 
 

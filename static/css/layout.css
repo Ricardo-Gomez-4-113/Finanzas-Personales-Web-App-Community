@@ -573,7 +573,7 @@ body.privacy-mode .dato-sensible:hover {
     gap: 6px;
 }
 
-.btn-danger-outline:hover {
+.btn-danger-outline:hover:not(:disabled) {
     background: var(--danger-color);
     color: var(--panel-bg);
 }

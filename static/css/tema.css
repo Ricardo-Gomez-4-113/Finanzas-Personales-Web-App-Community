@@ -524,7 +524,8 @@
 }
 
 :root .cinta-periodo-riesgo .cinta-periodo-libre { color: var(--danger-text); }
-:root .cinta-periodo-cubierto .cinta-periodo-libre { color: var(--warning-text); }
+:root .cinta-periodo-cubierto .cinta-periodo-libre { color: var(--cubierto-text); }
+:root .cinta-periodo-pastilla { display: inline-block; justify-self: start; padding: 1px 8px; font-size: var(--fs-xs); font-weight: 600; color: var(--cubierto-text); background: var(--warning-subtle); border: 1px solid var(--warning-border); border-radius: 999px; }
 
 :root .cinta-barra {
     display: flex;
@@ -1657,6 +1658,9 @@
 :root .admin-filtro:last-child { border-right: 0; }
 
 :root .btn-danger-solid:disabled { opacity: 0.45; cursor: not-allowed; }
+/* El botón destructivo en contorno también se ve apagado mientras no se cumple lo que pide (p. ej. escribir el nombre de usuario), y sin efecto al pasar el ratón */
+:root .btn-danger-outline { min-height: 44px; }
+:root .btn-danger-outline:disabled, :root .btn-danger-outline:disabled:hover { opacity: 0.45; cursor: not-allowed; background: transparent; color: var(--danger-text); border-color: var(--danger-color); }
 /* Botones normales deshabilitados (p. ej. mientras se guarda): se ven apagados, sin cursor de acción */
 :root .btn-primary:disabled, :root .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
 :root .admin-filtro span { font-variant-numeric: tabular-nums; }

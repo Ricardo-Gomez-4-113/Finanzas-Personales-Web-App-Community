@@ -9,7 +9,7 @@ aporta, al cumplirse la meta se quita el fijo y borrar una meta con fijo ligado 
 import os
 import sqlite3
 import sys
-from datetime import date
+from datetime import date, timedelta
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
@@ -953,6 +953,69 @@ def test_exportar_una_tarjeta_dividida_crea_un_fijo_por_parte_con_dinero_y_una_s
     conn.commit()
     fijos = {f["descripcion"]: (f["monto"], f["dia"], f["proxima_fecha"]) for f in _filas(conn, "SELECT * FROM recurrentes")}
     assert fijos == {"Casa (Primera)": (700.0, 3, "2026-10-03"), "Casa (Segunda)": (300.0, 18, "2026-10-18"), "Auto": (400.0, 9, "2026-10-09")}, fijos
+
+
+def test_el_deposito_de_una_meta_borrada_no_se_puede_pasar_a_otra_meta_ni_crea_dinero():
+    """B-1: al borrar una meta su dinero vuelve a la caja y sus depósitos quedan sueltos con rubro «metas»; pasarlos a otra meta contaría el dinero dos veces."""
+    from routers.apartados import MovimientoApartado, movimiento_apartado
+    from routers.movimientos import PasarAMeta, pasar_movimiento_a_meta
+    conn = _bd()
+    _ingreso(conn, 10000, "2026-12-01")
+    a, b = _meta(conn, 100000, "A"), _meta(conn, 100000, "B")
+    movimiento_apartado(a, MovimientoApartado(monto=3000, accion="depositar"), conn)
+    eliminar_apartado(a, True, conn)
+    huerfano = _filas(conn, "SELECT id FROM transacciones WHERE rubro = 'metas' AND tipo = 'gasto' AND apartado_id IS NULL")[0]["id"]
+    total = lambda: balance_disponible_a_fecha(conn.cursor(), "2099-12-31") + obtener_total_apartados(conn.cursor())
+    assert total() == 10000.0
+    try:
+        pasar_movimiento_a_meta(huerfano, PasarAMeta(apartado_id=b), conn)
+    except HTTPException as error:
+        assert error.status_code == 400 and "ya no existe" in error.detail, error.detail
+    else:
+        raise AssertionError("se pasó a otra meta el depósito de una meta que ya se borró")
+    assert _guardado(conn, b) == 0.0 and total() == 10000.0, "no se creó dinero"
+
+
+def _msi(conn, descripcion, cuota, cuotas, desde, activo=1):
+    conn.execute("INSERT INTO recurrentes (descripcion, tipo, monto, monto_total, total_cuotas, frecuencia, dia, proxima_fecha, categoria_id, activo) "
+                 "VALUES (?, 'gasto', ?, ?, ?, 'mensual', 10, ?, 1, ?)", (descripcion, a_centavos(cuota), a_centavos(cuota * cuotas), cuotas, desde, activo))
+    conn.commit()
+    return _filas(conn, "SELECT id FROM recurrentes WHERE descripcion = ?", descripcion)[0]["id"]
+
+
+def test_borrar_una_cuota_de_una_compra_pausada_no_la_reactiva_y_de_una_liquidada_cobra_desde_hoy_no_en_el_pasado():
+    """B-2: antes, borrar una cuota reactivaba la compra y la siguiente materialización cobraba de golpe cuotas con fechas ya pasadas."""
+    from finanzas_core import ahora_local
+    from routers.movimientos import eliminar_transaccion
+    hoy = ahora_local().date()
+    borrar = lambda conn, id_: eliminar_transaccion(id_, conn, False, "eliminar")
+
+    # Pausada por la persona: sigue pausada y no cobra nada
+    conn = _bd()
+    _ingreso(conn, 50000)
+    msi = _msi(conn, "Laptop", 1000, 6, "2026-02-10")
+    materializar_recurrentes(conn, date(2026, 2, 28))
+    conn.execute("UPDATE recurrentes SET activo = 0 WHERE id = ?", (msi,))
+    conn.commit()
+    cuota1 = _filas(conn, "SELECT id FROM transacciones WHERE recurrente_id = ?", msi)[0]["id"]
+    borrar(conn, cuota1)
+    fila = _filas(conn, "SELECT activo, cuotas_generadas FROM recurrentes WHERE id = ?", msi)[0]
+    assert (fila["activo"], fila["cuotas_generadas"]) == (0, 0), dict(fila)
+    assert materializar_recurrentes(conn, hoy) == 0 and _filas(conn, "SELECT COUNT(*) AS n FROM transacciones WHERE recurrente_id = ?", msi)[0]["n"] == 0
+
+    # Liquidada: se reactiva con UNA cuota pendiente y su fecha no queda en el pasado
+    conn = _bd()
+    _ingreso(conn, 50000)
+    msi = _msi(conn, "Tele", 1000, 3, "2026-02-10")
+    materializar_recurrentes(conn, date(2026, 4, 30))
+    assert _filas(conn, "SELECT activo FROM recurrentes WHERE id = ?", msi)[0]["activo"] == 0
+    cuota2 = _filas(conn, "SELECT id FROM transacciones WHERE recurrente_id = ? ORDER BY fecha", msi)[1]["id"]
+    borrar(conn, cuota2)
+    fila = _filas(conn, "SELECT activo, cuotas_generadas, proxima_fecha FROM recurrentes WHERE id = ?", msi)[0]
+    assert fila["activo"] == 1 and fila["cuotas_generadas"] == 2 and fila["proxima_fecha"] >= hoy.isoformat(), dict(fila)
+    assert materializar_recurrentes(conn, hoy + timedelta(days=62)) >= 1
+    nuevas = _filas(conn, "SELECT fecha FROM transacciones WHERE recurrente_id = ? ORDER BY fecha", msi)
+    assert len(nuevas) == 3 and all(n["fecha"] >= "2026-02-10" for n in nuevas) and nuevas[-1]["fecha"] >= hoy.isoformat(), [dict(n) for n in nuevas]
 
 
 if __name__ == "__main__":

@@ -63,6 +63,7 @@ function celda(p, indice, seleccionado, onSeleccionar) {
     boton.append(
         el('span', 'cinta-periodo-rango', `${fechaCorta(p.inicio)} – ${fechaCorta(p.fin)}`),
         el('span', 'cinta-periodo-estado', p.en_curso ? 'En curso' : 'Proyectado'),
+        ...(cubiertoPorLoQueTraia ? [el('span', 'cinta-periodo-pastilla', 'Cubierto con lo que traías')] : []),
         Object.assign(el('strong', 'cinta-periodo-libre'), { innerHTML: montoMxnHTML(t.libre) }),
         el('span', 'cinta-periodo-etiqueta', 'Libre del periodo'),
     );

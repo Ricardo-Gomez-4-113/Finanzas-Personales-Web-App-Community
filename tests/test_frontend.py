@@ -920,7 +920,8 @@ def test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no
                 renderCintaPeriodos(raiz, [{ inicio: '2026-11-30', fin: '2026-12-14', en_curso: true, totales }]);
                 const b = raiz.querySelector('.cinta-periodo');
                 const nota = b.querySelector('.cinta-periodo-arrastre');
-                return { riesgo: b.classList.contains('cinta-periodo-riesgo'), cubierto: b.classList.contains('cinta-periodo-cubierto'), nota: nota ? nota.textContent : '' };
+                const pastilla = b.querySelector('.cinta-periodo-pastilla');
+                return { riesgo: b.classList.contains('cinta-periodo-riesgo'), cubierto: b.classList.contains('cinta-periodo-cubierto'), nota: nota ? nota.textContent : '', pastilla: pastilla ? pastilla.textContent : '' };
             };
             const desglose = { ingresos: 9375.54, fijos: 4000, msi: 0, normales: 575.54, metas: 5000, libre: -200 };
             return [foto({ ingresos: 0, fijos: 0, msi: 0, libre: -200, saldo_inicial: 200, saldo_al_cierre: 0, desglose }),
@@ -928,6 +929,7 @@ def test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no
                     foto({ ingresos: 0, fijos: 0, msi: 0, libre: 300, saldo_inicial: 0, saldo_al_cierre: 300, desglose: { ...desglose, libre: 300 } })];
         }""")
         assert r[0]["riesgo"] is False and r[0]["cubierto"] is True and "lo cubren los $200.00 que traías" in r[0]["nota"] and "$0.00" in r[0]["nota"], r[0]
+        assert r[0]["pastilla"] == "Cubierto con lo que traías" and r[1]["pastilla"] == "" and r[2]["pastilla"] == "", r
         assert r[1]["riesgo"] is True and r[1]["cubierto"] is False, r[1]
         assert r[2]["riesgo"] is False and r[2]["cubierto"] is False, r[2]
         assert not errores, errores
@@ -1763,6 +1765,10 @@ def test_eliminar_cuenta_exige_escribir_el_usuario(navegador, base):
         page.click("#danger-zone-eliminar-cuenta summary")
         boton = "#btn-eliminar-cuenta-confirmar"
         assert page.is_disabled(boton), "sin escribir el usuario no se puede eliminar"
+        apagado = page.evaluate("(s) => { const e = document.querySelector(s); const c = getComputedStyle(e); return { opacidad: c.opacity, cursor: c.cursor, alto: e.getBoundingClientRect().height }; }", boton)
+        assert float(apagado["opacidad"]) < 0.6 and apagado["cursor"] == "not-allowed" and apagado["alto"] >= 43.5, apagado   # se ve apagado y mide 44 px (V-2)
+        page.hover(boton, force=True)
+        _esperar(page, "['rgba(0, 0, 0, 0)', 'transparent'].includes(getComputedStyle(document.getElementById('btn-eliminar-cuenta-confirmar')).backgroundColor)")   # deshabilitado no se pone rojo al pasar el ratón
         page.fill("#eliminar-cuenta-confirmar", usuario + "x")
         assert page.is_disabled(boton), "un nombre parecido no basta"
         page.fill("#eliminar-cuenta-confirmar", usuario)

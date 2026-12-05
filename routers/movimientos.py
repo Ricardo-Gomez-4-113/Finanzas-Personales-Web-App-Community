@@ -330,6 +330,9 @@ def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.
             _rechazar(conn, 400, "Solo un gasto se puede pasar a una meta.")
         if trans["apartado_id"] is not None:
             _rechazar(conn, 400, "Este movimiento ya forma parte de una meta.")
+        if trans["rubro"] == 'metas':
+            # El depósito de una meta que ya se borró: su dinero volvió a la caja como ingreso. Pasarlo a otra meta lo contaría dos veces.
+            _rechazar(conn, 400, "Este movimiento fue un ahorro en una meta que ya no existe y su dinero volvió a tu efectivo; no puede pasar a otra meta.")
         if es_cuota_msi(cursor, trans["recurrente_id"]):
             _rechazar(conn, 400, "Esta cuota pertenece a una compra a meses; no puede pasar a una meta.")
         if trans["fecha"] > ahora_local().strftime('%Y-%m-%d'):
@@ -420,7 +423,7 @@ def listar_transacciones(conn: sqlite3.Connection = Depends(get_tenant_db)):
     cursor = conn.cursor()
     cursor.execute(
         """
-        SELECT t.id, t.version, t.fecha, t.monto, t.tipo, t.descripcion, t.categoria_id,
+        SELECT t.id, t.version, t.fecha, t.monto, t.tipo, t.descripcion, t.categoria_id, t.rubro,
                c.nombre AS categoria, t.recurrente_id, t.apartado_id,
                r.presupuesto_tarjeta_id, pt.nombre AS tarjeta_nombre, pt.monto / 100.0 AS tarjeta_monto_total
         FROM transacciones t

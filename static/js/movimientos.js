@@ -143,6 +143,7 @@ function botonMeta(t) {
         return `<button type="button" class="btn-accion btn-a-meta" data-on-click="${escapeHTML(JSON.stringify([["devolverAGasto", t.id]]))}" title="Devolver a gasto (sacarlo de la meta)" aria-label="Devolver a gasto">${icono}</button>`;
     }
     if (/\(\d+\/\d+\)$/.test(t.descripcion || '')) return hueco;   // una cuota de compra a meses no aporta a una meta
+    if (t.rubro === 'metas') return hueco;   // el ahorro de una meta que ya se borró: su dinero volvió al efectivo, no puede pasar a otra
     return `<button type="button" class="btn-accion btn-a-meta" data-on-click="${escapeHTML(JSON.stringify([["abrirModalPasarAMeta", t.id]]))}" title="Pasar a una meta" aria-label="Pasar a una meta">${icono}</button>`;
 }
 
