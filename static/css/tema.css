@@ -527,6 +527,7 @@
 :root .cinta-periodo-cubierto .cinta-periodo-libre { color: var(--cubierto-text); }
 :root .cinta-periodo-pastilla { display: inline-block; justify-self: start; padding: 1px 8px; font-size: var(--fs-xs); font-weight: 600; color: var(--cubierto-text); background: var(--warning-subtle); border: 1px solid var(--warning-border); border-radius: 999px; }
 
+:root .cinta-barra-exceso { outline: 2px solid var(--cubierto-text); outline-offset: 1px; }   /* el periodo gasta más de lo que ingresa: la barra no puede pasar del 100 %, se marca el borde */
 :root .cinta-barra {
     display: flex;
     height: 6px;

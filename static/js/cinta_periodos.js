@@ -36,6 +36,11 @@ function barra(t) {
         ['cinta-seg-metas', Math.max(0, d.metas)],
         ['cinta-seg-libre', Math.max(0, d.libre)],
     ];
+    // Si el periodo gasta más de lo que ingresa, las barras ya llenan el 100 %: el exceso se marca en el borde (y en el texto de la tarjeta)
+    if (d.libre < 0) {
+        caja.classList.add('cinta-barra-exceso');
+        caja.title = `Gastas ${montoMxnHTML(Math.abs(d.libre)).replace(/<[^>]*>/g, '')} más de lo que ingresa este periodo`;
+    }
     segmentos.forEach(([clase, monto], i) => {
         const seg = el('span', `cinta-seg ${clase}`);
         seg.style.width = porcentaje(monto, ingresoDe(t));

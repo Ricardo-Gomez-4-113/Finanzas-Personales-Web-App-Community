@@ -1265,7 +1265,9 @@ def validar_comprometido_dentro_de_ingresos_fijos(conn: sqlite3.Connection, hoy:
     if comprometido_c - ingresos_fijos_c > 1:
         raise ValueError(
             f"Lo comprometido en este periodo ({p['inicio']} al {p['fin']}) llegaría a {pesos_en_mensaje(comprometido_c / 100.0)} con este gasto, "
-            f"más que tus ingresos fijos del periodo ({pesos_en_mensaje(ingresos_fijos_c / 100.0)}).")
+            f"más que tus ingresos fijos del periodo ({pesos_en_mensaje(ingresos_fijos_c / 100.0)}). Es la regla que la app aplica a lo que se registra con fecha futura "
+            "(no se compromete más de lo que entra en el periodo), aunque tengas efectivo guardado. Si ya lo vas a pagar, regístralo con la fecha de hoy; si no, "
+            "registra el gasto cuando llegue su fecha.")
 
 
 def _menciona(texto: str, claves: list) -> bool:

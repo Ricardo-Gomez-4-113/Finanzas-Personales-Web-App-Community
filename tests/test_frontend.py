@@ -921,7 +921,7 @@ def test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no
                 const b = raiz.querySelector('.cinta-periodo');
                 const nota = b.querySelector('.cinta-periodo-arrastre');
                 const pastilla = b.querySelector('.cinta-periodo-pastilla');
-                return { riesgo: b.classList.contains('cinta-periodo-riesgo'), cubierto: b.classList.contains('cinta-periodo-cubierto'), nota: nota ? nota.textContent : '', pastilla: pastilla ? pastilla.textContent : '' };
+                return { riesgo: b.classList.contains('cinta-periodo-riesgo'), cubierto: b.classList.contains('cinta-periodo-cubierto'), nota: nota ? nota.textContent : '', pastilla: pastilla ? pastilla.textContent : '', exceso: !!b.querySelector('.cinta-barra-exceso') };
             };
             const desglose = { ingresos: 9375.54, fijos: 4000, msi: 0, normales: 575.54, metas: 5000, libre: -200 };
             return [foto({ ingresos: 0, fijos: 0, msi: 0, libre: -200, saldo_inicial: 200, saldo_al_cierre: 0, desglose }),
@@ -930,6 +930,7 @@ def test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no
         }""")
         assert r[0]["riesgo"] is False and r[0]["cubierto"] is True and "lo cubren los $200.00 que traías" in r[0]["nota"] and "$0.00" in r[0]["nota"], r[0]
         assert r[0]["pastilla"] == "Cubierto con lo que traías" and r[1]["pastilla"] == "" and r[2]["pastilla"] == "", r
+        assert r[0]["exceso"] and r[1]["exceso"] and not r[2]["exceso"], "la barra marca el exceso de gasto del periodo"
         assert r[1]["riesgo"] is True and r[1]["cubierto"] is False, r[1]
         assert r[2]["riesgo"] is False and r[2]["cubierto"] is False, r[2]
         assert not errores, errores

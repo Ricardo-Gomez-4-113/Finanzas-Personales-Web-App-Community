@@ -843,7 +843,7 @@ export async function devolverAGasto(id) {
     if (!t) return;
     const ok = await confirmar({
         titulo: 'Devolver a gasto',
-        mensaje: `«${t.descripcion || 'Movimiento'}» (${fmtMXN(t.monto)}) dejará de ser un ahorro: la meta bajará ese importe y volverá a contar como gasto del periodo. Tu efectivo no cambia.`,
+        mensaje: `${fmtMXN(t.monto)} dejarán de ser un ahorro: la meta bajará ese importe y volverá a contar como gasto del periodo. Tu efectivo no cambia.`,
         aceptar: 'Devolver a gasto',
     });
     if (!ok) return;
