@@ -728,7 +728,25 @@ def test_el_aviso_escribiendo_dura_lo_que_tarda_el_modelo_y_un_fallo_no_rompe_el
         bot_telegram.AVISO_ESCRIBIENDO_SEG = anterior
 
 
-OGG = b"OggS\x00\x02" + b"\x00" * 40
+def _ogg(segundos):
+    """Un OGG/Opus mínimo (cabecera «OpusHead» y granule de la última página) que dura `segundos`: lo que `medios` sabe medir."""
+    primera = b"OggS\x00\x02" + (0).to_bytes(8, "little") + b"\x00" * 14 + b"OpusHead\x01\x01\x38\x01\x80\xbb\x00\x00\x00\x00\x00"
+    ultima = b"OggS\x00\x04" + (int(segundos * 48000) + 312).to_bytes(8, "little", signed=True) + b"\x00" * 20
+    return primera + b"\x00" * 40 + ultima
+
+
+def _flac(segundos, tasa=44100):
+    streaminfo = b"\x10\x00\x10\x00" + b"\x00" * 6 + ((tasa << 44) | (1 << 41) | (15 << 36) | int(segundos * tasa)).to_bytes(8, "big") + b"\x00" * 16
+    return b"fLaC\x00\x00\x00\x22" + streaminfo
+
+
+def _mp3(segundos, con_id3=False):
+    trama = b"\xff\xfb\x90\x00" + b"\x00" * 413   # MPEG-1 capa III, 128 kbps, 44.1 kHz: 417 bytes y 26.1 ms cada una
+    etiqueta = b"ID3\x03\x00\x00\x00\x00\x00\x10" + b"\x00" * 16 if con_id3 else b""
+    return etiqueta + trama * int(segundos / (1152 / 44100) + 1)
+
+
+OGG = _ogg(5)
 JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 40
 PDF = b"%PDF-1.7 " + b"\x00" * 40
 
@@ -764,6 +782,70 @@ def test_una_nota_de_voz_y_una_foto_llegan_al_modelo_pero_el_historial_no_guarda
     assert len(previos) == 3 and not any("adjuntos" in m for m in previos), "los bytes no se quedan en el historial"
     assert [e["medio"] for e in eventos if e["evento"] == "asistente_turno"] == ["audio", "foto", ""]
     assert "OggS" not in str(eventos) and "v1" not in str(eventos) and "súper" not in str(eventos)
+
+
+def test_el_bot_no_obtiene_tokens_de_escritura_sin_limite_y_cada_uno_deja_su_registro(client):
+    """A-3: un bot (o quien tenga su secreto) emitía tokens de escritura sin tope ni rastro; ahora hay un tope por chat y uno global, y una línea de auditoría por token."""
+    import logging
+    uid, _ = _cuenta(client, "tg_tokens_tope")
+    _vincular(uid, 8851)
+    _cliente_interno(client)   # deja ASISTENTE_SECRETO_INTERNO definido
+    interno = {"X-Asistente-Secreto": "s" * 40}
+    for clave in [k for k in list(security._intentos_fallidos_login) if k.startswith("token-escritura")]:
+        del security._intentos_fallidos_login[clave]
+    registros = []
+
+    class Captura(logging.Handler):
+        def emit(self, registro):
+            registros.append((getattr(registro, "evento", None), getattr(registro, "usuario_id", None), getattr(registro, "ruta", None)))
+    manejador, logger = Captura(), logging.getLogger("finanzas")
+    logger.addHandler(manejador)
+    nivel = logger.level
+    logger.setLevel(logging.INFO)
+    try:
+        cuerpo = {"chat_id": 8851, "escritura": True, "metodo": "POST", "ruta": "/api/transacciones"}
+        codigos = [client.post("/internal/asistente/token", json=cuerpo, headers=interno).status_code for _ in range(12)]
+    finally:
+        logger.removeHandler(manejador)
+        logger.setLevel(nivel)
+        for clave in [k for k in list(security._intentos_fallidos_login) if k.startswith("token-escritura")]:
+            del security._intentos_fallidos_login[clave]
+    assert codigos[:10] == [200] * 10 and codigos[10:] == [429, 429], codigos
+    assert ("asistente_token_escritura", uid, "/api/transacciones") in registros and any(e == "asistente_token_escritura_limite" for e, _, _ in registros), registros
+    assert client.post("/internal/asistente/token", json={"chat_id": 8851}, headers=interno).status_code == 200, "el token de lectura no tiene este tope"
+    os.environ.pop("ASISTENTE_SECRETO_INTERNO", None)
+    security._intentos_fallidos_login.clear()
+
+
+def test_la_duracion_de_un_audio_se_mide_en_ogg_flac_y_mp3_y_lo_que_no_se_puede_medir_se_rechaza():
+    """A-2: solo el WAV se medía; en 3 MB caben más de 60 minutos de Opus a baja tasa y cada segundo cuesta tokens."""
+    for nombre, ok, largo in (("ogg", _ogg(60), _ogg(120)), ("flac", _flac(60), _flac(120)), ("mp3", _mp3(60), _mp3(120)), ("mp3 con ID3", _mp3(60, True), _mp3(120, True))):
+        assert medios.clasificar(ok)[0] == "audio", nombre
+        try:
+            medios.clasificar(largo)
+        except medios.Rechazo as rechazo:
+            assert "máximo 90 segundos" in str(rechazo), (nombre, str(rechazo))
+        else:
+            raise AssertionError(f"un {nombre} de 120 s se aceptó")
+    # Relleno al final que intenta esconder la duración real (medios.py mide TODAS las páginas y TODA la cola)
+    trampa_ogg = _ogg(120) + b"OggS\x00\x04" + (0).to_bytes(8, "little") + b"\x00" * 20
+    trampa_mp3 = _mp3(0.1) + b"\x00" + _mp3(120)
+    for nombre, trampa in (("ogg con una página falsa al final", trampa_ogg), ("mp3 con basura entre las tramas", trampa_mp3)):
+        try:
+            medios.clasificar(trampa)
+        except medios.Rechazo:
+            pass
+        else:
+            raise AssertionError(f"«{nombre}» escondió su duración")
+    assert medios.clasificar(_mp3(30) + b"TAG" + b"\x00" * 125)[0] == "audio", "una etiqueta ID3v1 al final es legítima"
+    for nombre, raro in (("ogg sin cabecera de códec", b"OggS\x00\x02" + b"\x00" * 100), ("flac sin total de muestras", _flac(0)),
+                         ("mp3 sin tramas", b"ID3" + b"\x00" * 50), ("ogg con granule negativo", _ogg(5)[:-28] + b"OggS\x00\x04" + (-1).to_bytes(8, "little", signed=True) + b"\x00" * 20)):
+        try:
+            medios.clasificar(raro)
+        except medios.Rechazo as rechazo:
+            assert "No reconozco ese formato" in str(rechazo), (nombre, str(rechazo))
+        else:
+            raise AssertionError(f"«{nombre}» se aceptó sin poder medirse")
 
 
 def test_lo_que_no_es_foto_ni_audio_valido_se_rechaza_sin_llegar_al_modelo(client):
@@ -1366,6 +1448,43 @@ def test_los_avisos_solo_van_a_su_cuenta_y_a_quien_tiene_el_asistente_activo(cli
     assert bot.entregar_avisos() == 1 and "Viaje de Beto" in tg.a(8112)[0][1], "al reactivarlo, llega"
 
 
+def test_una_cuenta_con_la_base_rota_no_corta_los_avisos_de_las_demas_y_deja_su_registro(client):
+    """S-5: reclamar() recorría todos los chats en un solo for sin try: la primera cuenta rota tapaba a las que iban detrás, en cada ronda."""
+    from asistente import avisos
+    rota_id, h_rota = _cuenta(client, "tg_aviso_rota")
+    sana_id, h_sana = _cuenta(client, "tg_aviso_sana")
+    _vincular(rota_id, 8191)
+    _vincular(sana_id, 8192)
+    _con_un_aviso(client, h_rota, "Meta rota")
+    _con_un_aviso(client, h_sana, "Meta sana")
+    abrir = avisos.get_tenant_conn
+    db_rota = master_db.get_user_by_id(rota_id)["db_name"]
+
+    def abrir_o_romper(db_name):
+        if db_name == db_rota:
+            raise RuntimeError("base dañada con datos secretos")
+        return abrir(db_name)
+    import logging
+    capturados = []
+
+    class Captura(logging.Handler):
+        def emit(self, registro):
+            capturados.append((getattr(registro, "evento", None), getattr(registro, "usuario_id", None), getattr(registro, "linea", ""), registro.getMessage()))
+    manejador, logger = Captura(), logging.getLogger("finanzas")
+    logger.addHandler(manejador)
+    avisos.get_tenant_conn = abrir_o_romper
+    try:
+        reclamados = avisos.reclamar()
+    finally:
+        avisos.get_tenant_conn = abrir
+        logger.removeHandler(manejador)
+    assert [a["chat_id"] for a in reclamados] == [8192], reclamados
+    fallos = [c for c in capturados if c[0] == "avisos_cuenta_fallo"]
+    assert fallos and fallos[-1][1] == rota_id and "avisos.py" in fallos[-1][2] and "datos secretos" not in str(capturados), capturados
+    master_db.set_asistente_activo(rota_id, False)   # que sus avisos pendientes no estorben a las demás pruebas
+    master_db.set_asistente_activo(sana_id, False)
+
+
 def test_no_llegan_avisos_viejos_y_un_reclamo_que_murio_vuelve_a_pendiente(client):
     from asistente import avisos
     from database import get_tenant_conn
@@ -1494,6 +1613,8 @@ if __name__ == "__main__":
             (test_el_historial_es_por_chat_y_cuenta_los_topes_y_el_desvincular_cancela_propuestas, lambda: test_el_historial_es_por_chat_y_cuenta_los_topes_y_el_desvincular_cancela_propuestas(client)),
             (test_el_aviso_escribiendo_dura_lo_que_tarda_el_modelo_y_un_fallo_no_rompe_el_turno, lambda: test_el_aviso_escribiendo_dura_lo_que_tarda_el_modelo_y_un_fallo_no_rompe_el_turno(client)),
             (test_una_nota_de_voz_y_una_foto_llegan_al_modelo_pero_el_historial_no_guarda_los_archivos, lambda: test_una_nota_de_voz_y_una_foto_llegan_al_modelo_pero_el_historial_no_guarda_los_archivos(client)),
+            (test_el_bot_no_obtiene_tokens_de_escritura_sin_limite_y_cada_uno_deja_su_registro, lambda: test_el_bot_no_obtiene_tokens_de_escritura_sin_limite_y_cada_uno_deja_su_registro(client)),
+            (test_la_duracion_de_un_audio_se_mide_en_ogg_flac_y_mp3_y_lo_que_no_se_puede_medir_se_rechaza, lambda: test_la_duracion_de_un_audio_se_mide_en_ogg_flac_y_mp3_y_lo_que_no_se_puede_medir_se_rechaza()),
             (test_lo_que_no_es_foto_ni_audio_valido_se_rechaza_sin_llegar_al_modelo, lambda: test_lo_que_no_es_foto_ni_audio_valido_se_rechaza_sin_llegar_al_modelo(client)),
             (test_un_chat_sin_vinculo_no_descarga_nada_y_un_pie_con_comando_no_ejecuta_el_comando, lambda: test_un_chat_sin_vinculo_no_descarga_nada_y_un_pie_con_comando_no_ejecuta_el_comando(client)),
             (test_el_tope_diario_de_fotos_y_audios_no_frena_los_textos, lambda: test_el_tope_diario_de_fotos_y_audios_no_frena_los_textos(client)),
@@ -1518,6 +1639,7 @@ if __name__ == "__main__":
             (test_un_aviso_de_la_app_llega_por_telegram_una_sola_vez_sin_gastar_cupo_y_sigue_en_la_campana, lambda: test_un_aviso_de_la_app_llega_por_telegram_una_sola_vez_sin_gastar_cupo_y_sigue_en_la_campana(client)),
             (test_un_fallo_de_telegram_se_reintenta_y_despues_de_cinco_se_deja_de_insistir, lambda: test_un_fallo_de_telegram_se_reintenta_y_despues_de_cinco_se_deja_de_insistir(client)),
             (test_los_avisos_solo_van_a_su_cuenta_y_a_quien_tiene_el_asistente_activo, lambda: test_los_avisos_solo_van_a_su_cuenta_y_a_quien_tiene_el_asistente_activo(client)),
+            (test_una_cuenta_con_la_base_rota_no_corta_los_avisos_de_las_demas_y_deja_su_registro, lambda: test_una_cuenta_con_la_base_rota_no_corta_los_avisos_de_las_demas_y_deja_su_registro(client)),
             (test_no_llegan_avisos_viejos_y_un_reclamo_que_murio_vuelve_a_pendiente, lambda: test_no_llegan_avisos_viejos_y_un_reclamo_que_murio_vuelve_a_pendiente(client)),
             (test_un_bot_que_siempre_muere_con_el_aviso_en_la_mano_no_lo_reenvia_sin_fin, lambda: test_un_bot_que_siempre_muere_con_el_aviso_en_la_mano_no_lo_reenvia_sin_fin(client)),
             (test_dos_repartos_a_la_vez_no_entregan_el_mismo_aviso_dos_veces, lambda: test_dos_repartos_a_la_vez_no_entregan_el_mismo_aviso_dos_veces(client)),

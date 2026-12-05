@@ -5,6 +5,7 @@ Requiere fastapi + httpx (se ejecuta en Docker, ver tests/run_tests.sh). Copia e
 """
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -163,6 +164,10 @@ def test_una_cuenta_rota_no_frena_a_las_demas_y_una_desactivada_no_se_toca(clien
     assert _en_la_base(buena, "SELECT COUNT(*) FROM transacciones WHERE recurrente_id IS NOT NULL")[0][0] >= 2
     registro = open(os.path.join(LOGS, "app.log"), encoding="utf-8").read()
     assert "tarea_materializar_fallo" in registro and "RuntimeError" in registro and "datos secretos" not in registro
+    fallo = next(json.loads(l) for l in registro.splitlines() if "tarea_materializar_fallo" in l)
+    assert fallo["usuario_id"] == rota["id"] and "tarea_programada.py" in fallo["linea"], fallo   # S-3: qué cuenta falló y dónde, sin el texto del error
+    resumen_ronda = next(json.loads(l) for l in registro.splitlines() if "tarea_materializar_resumen" in l)
+    assert resumen_ronda["nivel"] == "WARNING" and "1 cuentas fallaron" in resumen_ronda["mensaje"], resumen_ronda
 
 
 def test_una_cuenta_suspendida_o_cancelada_no_se_toca_y_al_reactivarla_no_aparece_nada_de_ese_tiempo(client):

@@ -2,7 +2,7 @@
  * static/js/movimientos.js - Formulario, categorías, tabla con filtros y edición de movimientos de caja.
  */
 
-import { abrirModalFormulario, apiFetch, avisoFormulario, cerrarModalFormulario, escapeHTML, estado, fmt, fmtMXN, montoHTML, montoMxnHTML, formatErrorDetail, recargar, toast } from './core.js';
+import { abrirModalFormulario, apiFetch, avisoFormulario, cerrarModalFormulario, escapeHTML, estado, fmt, fmtMXN, montoHTML, montoMxnHTML, formatErrorDetail, recargar, toast, falloDeCarga } from './core.js';
 import { bloqueTarjetaPartes } from './tarjeta_partes.js';
 import { confirmar } from './confirmar.js';
 import { elegirQuitar } from './quitar_movimiento.js';
@@ -77,7 +77,7 @@ export async function cargarCategorias() {
         estado.cache.categorias = await res.json();
         llenarSelectsCategoria();
     } catch (error) {
-        console.error('No se pudieron cargar las categorías:', error);
+        falloDeCarga(error, 'cargar las categorías');
     }
 }
 

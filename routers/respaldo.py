@@ -19,6 +19,7 @@ from database import (
     olvidar_tenant
 )
 from finanzas_core import ahora_local
+from observabilidad import registrar_error_servidor
 from security import (
     verify_token,
     get_tenant_db
@@ -247,6 +248,7 @@ def restaurar_backup(
             try:
                 backup_tenant_db_hot(db_name, target_path + ".bak", prefer_vacuum=True)
             except Exception:
+                registrar_error_servidor("error_servidor", "No se pudo guardar la copia previa a restaurar", estado=500)
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="No se pudo guardar una copia de tu base actual antes de restaurar, así que no se cambió nada. Intenta de nuevo."

@@ -245,6 +245,19 @@ export const recargar = () => document.dispatchEvent(new Event('recargar'));
 // 7. INVERSIONES & ASSET ALLOCATION
 // =============================================================================
 
+/** Manejo común de un fallo al cargar una pantalla. Un error HTTP ya trae su mensaje para la persona; cualquier otro (un dato que no se pudo pintar) se
+ *  reportaba solo a la consola y la pantalla se quedaba en «$0.00» sin aviso: se informa al servidor y se vuelve a lanzar para que `cargarDatos` avise. */
+export function falloDeCarga(error, que) {
+    console.error(`Error al ${que}:`, error);
+    if (error && error.esHttp) {
+        toast(error.message, 'error');
+        return;
+    }
+    reportarFallo('js', `${que}: ${(error && error.name) || 'Error'}`);
+    throw error;
+}
+
+
 export async function cargarTiposCambio() {
     try {
         const res = await apiFetch('/api/tipo-cambio');
@@ -252,6 +265,8 @@ export async function cargarTiposCambio() {
             const data = await res.json();
             estado.tasasCambio = data.tasas || estado.tasasCambio;
             estado.tasasEnRespaldo = data.en_respaldo || [];
+            estado.tasasActualizadoEn = data.actualizado_en || null;   // cuándo llegó una cotización real (null: solo respaldo)
+            estado.tasasConsultadasEn = Date.now();
             const primeraVez = !estado.factoresMXN;
             estado.factoresMXN = data.factores_desde_mxn || estado.factoresMXN;
             actualizarIndicadorTasa();
@@ -273,7 +288,8 @@ export function actualizarIndicadorTasa() {
     const texto = estado.tasasCambio.MXN
         ? `1 USD ≈ ${fmt(estado.tasasCambio.MXN, 'MXN')} MXN${aprox ? ' (aprox.)' : ''}`
         : '1 USD ≈ — MXN';
-    const aviso = aprox ? 'No se pudo cotizar el tipo de cambio: se usa un valor aproximado de respaldo' : '';
+    const cuando = estado.tasasActualizadoEn ? ` Cotizado el ${estado.tasasActualizadoEn.slice(0, 16).replace(' ', ' a las ')}.` : '';
+    const aviso = aprox ? 'No se pudo cotizar el tipo de cambio: se usa un valor aproximado de respaldo' : (cuando.trim());
     for (const id of ['badge-tasa-global', 'badge-tasa-inversiones']) {
         const badge = document.getElementById(id);
         if (!badge) continue;

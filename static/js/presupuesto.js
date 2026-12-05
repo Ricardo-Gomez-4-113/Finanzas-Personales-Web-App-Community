@@ -4,7 +4,7 @@
  * su distribución del ingreso y sus tarjetas. Al exportar, cada tarjeta de un pago es un fijo mensual en su día.
  */
 
-import { apiFetch, escapeHTML, fmtMXN, leerJson, montoMxnHTML, formatErrorDetail, recargar, toast } from './core.js';
+import { apiFetch, escapeHTML, fmtMXN, leerJson, montoMxnHTML, formatErrorDetail, recargar, toast, falloDeCarga } from './core.js';
 import { confirmar } from './confirmar.js';
 
 let cachePresupuesto = null;
@@ -41,8 +41,7 @@ export async function cargarPresupuesto() {
         cachePresupuesto = data;
         renderizarVistaPresupuesto(data);
     } catch (e) {
-        if (e.esHttp) toast(e.message, 'error');
-        console.error('Error al cargar presupuesto:', e);
+        falloDeCarga(e, 'cargar el presupuesto');
     }
 }
 

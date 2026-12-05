@@ -955,6 +955,65 @@ def test_la_direccion_de_la_app_es_solo_app_sin_repetir_el_nombre_en_el_hash(nav
         ctx.close()
 
 
+def test_el_tipo_de_cambio_se_refresca_y_el_indicador_deja_de_decir_aproximado_cuando_llega_la_tasa_real(navegador, base):
+    """S-7: se pedía una sola vez al abrir la sesión; con Yahoo caído entonces, el «(aprox.)» y el factor de respaldo duraban toda la sesión."""
+    ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
+    try:
+        llamadas = []
+        fuente = {"ya_responde": False}
+
+        def servir(route):
+            resp = route.fetch()
+            datos = resp.json()
+            llamadas.append(1)
+            if not fuente["ya_responde"]:   # al principio, la fuente estaba caída
+                datos["tasas"]["MXN"] = 18.4
+                datos["en_respaldo"] = ["MXN", "EUR"]
+                datos["actualizado_en"] = None
+            else:
+                datos["tasas"]["MXN"] = 19.5
+                datos["en_respaldo"] = []
+                datos["actualizado_en"] = "2026-12-05 09:30:00"
+            route.fulfill(response=resp, json=datos, headers={k: x for k, x in resp.headers.items() if k.lower() != "content-length"})
+        def servir_inversiones(route):   # /api/inversiones también reporta la tasa y la pone en el indicador: se simula la misma
+            resp = route.fetch()
+            datos = resp.json()
+            datos["tasa_usd_mxn"] = 19.5 if fuente["ya_responde"] else 18.4
+            route.fulfill(response=resp, json=datos, headers={k: x for k, x in resp.headers.items() if k.lower() != "content-length"})
+        page.route("**/api/tipo-cambio", servir)
+        page.route("**/api/inversiones?*", servir_inversiones)
+        _login(page, base)
+        _esperar(page, "document.getElementById('badge-tasa-global').textContent.includes('(aprox.)')")
+        fuente["ya_responde"] = True
+        page.evaluate("async () => { const m = await import('/static/js/core.js'); m.estado.tasasConsultadasEn = 0; await m.recargar(); }")
+        _esperar(page, "document.getElementById('badge-tasa-global').textContent.includes('19.50') && !document.getElementById('badge-tasa-global').textContent.includes('(aprox.)')")
+        assert "09:30" in page.get_attribute("#badge-tasa-global", "title"), page.get_attribute("#badge-tasa-global", "title")
+        assert not errores, errores
+    finally:
+        ctx.close()
+
+
+def test_un_dato_que_no_se_puede_pintar_avisa_y_se_reporta_en_vez_de_dejar_cifras_en_cero(navegador, base):
+    """S-8: un TypeError al pintar Inversiones solo iba a la consola y la pantalla se quedaba a medias sin ningún aviso."""
+    ctx, page, errores = _contexto(navegador, VIEWPORTS["laptop"])
+    reportes = []
+    try:
+        def inversiones_rotas(route):
+            resp = route.fetch()
+            datos = resp.json()
+            datos["resumen"]["total_pnl_porcentaje"] = None   # el pintado hace .toFixed sobre este valor
+            route.fulfill(response=resp, json=datos, headers={k: x for k, x in resp.headers.items() if k.lower() != "content-length"})
+        page.route("**/api/inversiones?*", inversiones_rotas)
+        page.on("request", lambda r: reportes.append(r.url) if "/api/diagnostico/cliente" in r.url else None)
+        _login(page, base)
+        page.wait_for_selector(".toast-error", timeout=10000)
+        assert "No se pudieron cargar algunos datos" in page.inner_text(".toast-error"), page.inner_text(".toast-error")
+        _esperar(page, "true")
+        assert reportes, "el fallo se reporta al servidor"
+    finally:
+        ctx.close()
+
+
 def test_inicio_cinta_muestra_el_flujo_de_cada_periodo_y_el_hero_el_efectivo(navegador, base):
     ctx, page, errores = _flujo_escenario(navegador, base)
     try:
@@ -2476,7 +2535,7 @@ def test_si_el_resumen_falla_se_avisa_y_el_resto_de_la_pantalla_se_carga(navegad
         _esperar(page, "[...document.querySelectorAll('.toast')].some(t => t.innerText.includes('Error interno del servidor'))", 15.0)
         _esperar(page, "document.querySelectorAll('#tabla-movimientos tr').length > 0", 15.0)
         _esperar(page, "document.querySelectorAll('.card-apartado').length > 0", 15.0)
-        ignorados = ("Failed to load resource", "Error al actualizar datos", "No se pudieron cargar los fijos")
+        ignorados = ("Failed to load resource", "Error al actualizar datos", "No se pudieron cargar los fijos", "Error al cargar los fijos")
         assert [e for e in errores if not any(i in e for i in ignorados)] == [], errores
         page.unroute("**/api/resumen**")
     finally:
@@ -3575,6 +3634,8 @@ if __name__ == "__main__":
                 (test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo, lambda: test_cinta_dibuja_el_desglose_completo_y_usa_el_ingreso_total_del_periodo(navegador, base)),
                 (test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes, lambda: test_el_tablero_muestra_lo_que_aun_llega_y_no_llama_ultimo_cobro_al_inicio_del_mes(navegador, base)),
                 (test_la_direccion_de_la_app_es_solo_app_sin_repetir_el_nombre_en_el_hash, lambda: test_la_direccion_de_la_app_es_solo_app_sin_repetir_el_nombre_en_el_hash(navegador, base)),
+                (test_el_tipo_de_cambio_se_refresca_y_el_indicador_deja_de_decir_aproximado_cuando_llega_la_tasa_real, lambda: test_el_tipo_de_cambio_se_refresca_y_el_indicador_deja_de_decir_aproximado_cuando_llega_la_tasa_real(navegador, base)),
+                (test_un_dato_que_no_se_puede_pintar_avisa_y_se_reporta_en_vez_de_dejar_cifras_en_cero, lambda: test_un_dato_que_no_se_puede_pintar_avisa_y_se_reporta_en_vez_de_dejar_cifras_en_cero(navegador, base)),
                 (test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo, lambda: test_un_periodo_que_gasta_mas_de_lo_que_entra_pero_lo_cubre_lo_que_traias_no_se_pinta_como_riesgo(navegador, base)),
                 (test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion, lambda: test_inversiones_rotula_cada_precio_con_la_moneda_de_su_posicion(navegador, base)),
                 (test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos, lambda: test_pasar_un_gasto_a_una_meta_y_devolverlo_a_gasto_desde_movimientos(navegador, base)),

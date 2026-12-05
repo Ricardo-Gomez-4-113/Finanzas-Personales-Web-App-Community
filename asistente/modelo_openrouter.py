@@ -222,6 +222,7 @@ class ModeloOpenRouter:
         cuerpo = {
             "model": self.modelo,
             "messages": self._mensajes(instrucciones, mensajes),
+            "max_tokens": 4096,   # tope propio de la respuesta: sin él, una respuesta desbocada gastaba lo que el proveedor permitiera
             "stream": False,   # sin `temperature`: Haiku 5.5 no la acepta y, con require_parameters, OpenRouter responde 404 (sin proveedor)
         }
         if declaraciones:   # una lista de herramientas vacía la rechazan algunos proveedores

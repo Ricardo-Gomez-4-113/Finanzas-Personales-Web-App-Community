@@ -2,7 +2,7 @@
  * static/js/apartados.js - Apartados y metas de ahorro.
  */
 
-import { apiFetch, escapeHTML, estado, fmt, fmtMXN, montoHTML, montoMxnHTML, formatErrorDetail, leerJson, recargar, toast } from './core.js';
+import { apiFetch, escapeHTML, estado, fmt, fmtMXN, montoHTML, montoMxnHTML, formatErrorDetail, leerJson, recargar, toast, falloDeCarga } from './core.js';
 import { confirmar } from './confirmar.js';
 
 
@@ -66,8 +66,7 @@ export async function cargarApartados() {
             contenedor.appendChild(card);
         });
     } catch (error) {
-        if (error.esHttp) toast(error.message, 'error');
-        console.error("Error al cargar apartados:", error);
+        falloDeCarga(error, 'cargar las metas');
     }
 }
 

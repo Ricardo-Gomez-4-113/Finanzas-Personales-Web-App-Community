@@ -93,6 +93,26 @@ def test_error_inesperado_responde_500_con_id_y_traza(client):
     assert registro["usuario_id"] is not None, registro
 
 
+def test_un_500_de_metas_y_de_pasar_o_sacar_de_una_meta_deja_su_traza(client):
+    """S-4: estas rutas capturaban toda excepción y respondían 500 sin traza: soporte no podía saber por qué."""
+    import routers.apartados as rapartados
+    _crear_usuario("obs_metas")
+    h = {"Authorization": f"Bearer {_login(client, 'obs_metas')}"}
+    meta = client.post("/api/apartados", json={"nombre": "Viaje", "tipo": "meta", "meta_monto": 5000}, headers=h).json()["id"]
+
+    def romper(*a, **k):
+        raise RuntimeError("fallo provocado en metas")
+    original = rapartados.balance_disponible_a_fecha
+    rapartados.balance_disponible_a_fecha = romper
+    try:
+        r = client.post(f"/api/apartados/{meta}/movimiento", json={"monto": 10, "accion": "depositar"}, headers=h)
+    finally:
+        rapartados.balance_disponible_a_fecha = original
+    assert r.status_code == 500, r.text
+    trazas = [f for f in _registros() if f.get("evento") == "error_servidor" and "traza" in f and "fallo provocado en metas" in f["traza"]]
+    assert trazas and trazas[-1]["excepcion"].startswith("RuntimeError"), "el 500 trae su traza"
+
+
 def test_401_y_403_quedan_como_advertencia_sin_datos_sensibles(client):
     _crear_usuario("obs_clave")
     clave_mala = "Equivocada#Clave987"
@@ -298,6 +318,7 @@ if __name__ == "__main__":
     with TestClient(app) as client:
         registradas = [
             (test_error_inesperado_responde_500_con_id_y_traza, lambda: test_error_inesperado_responde_500_con_id_y_traza(client)),
+            (test_un_500_de_metas_y_de_pasar_o_sacar_de_una_meta_deja_su_traza, lambda: test_un_500_de_metas_y_de_pasar_o_sacar_de_una_meta_deja_su_traza(client)),
             (test_401_y_403_quedan_como_advertencia_sin_datos_sensibles, lambda: test_401_y_403_quedan_como_advertencia_sin_datos_sensibles(client)),
             (test_rechazo_por_reglas_se_registra_con_codigo_y_sin_importes, lambda: test_rechazo_por_reglas_se_registra_con_codigo_y_sin_importes(client)),
             (test_rechazo_400_de_una_regla_se_registra_con_codigo, lambda: test_rechazo_400_de_una_regla_se_registra_con_codigo(client)),

@@ -2,7 +2,7 @@
  * static/js/recurrentes.js - Pestaña "Fijos y MSI": nómina, gastos fijos y compras a meses.
  */
 
-import { abrirModalFormulario, apiFetch, avisoFormulario, cerrarModalFormulario, desdeMXN, escapeHTML, estado, fmt, fmtMXN, leerJson, montoHTML, montoMxnHTML, formatErrorDetail, recargar, toast } from './core.js';
+import { abrirModalFormulario, apiFetch, avisoFormulario, cerrarModalFormulario, desdeMXN, escapeHTML, estado, fmt, fmtMXN, leerJson, montoHTML, montoMxnHTML, formatErrorDetail, recargar, toast, falloDeCarga } from './core.js';
 import { renderCintaPeriodos } from './cinta_periodos.js';
 import { renderTablaMovimientos } from './movimientos.js';
 import { bloqueTarjetaPartes } from './tarjeta_partes.js';
@@ -634,8 +634,7 @@ export async function cargarRecurrentes() {
         llenarCategoriasRec();
         llenarApartadosRec();
     } catch (error) {
-        if (error.esHttp) toast(error.message, 'error');
-        console.error('No se pudieron cargar los fijos y MSI:', error);
+        falloDeCarga(error, 'cargar los fijos');
     }
 }
 

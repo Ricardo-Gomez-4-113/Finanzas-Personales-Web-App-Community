@@ -10,6 +10,7 @@ from dinero import MONTO_MINIMO, a_centavos
 from finanzas_core import (
     ahora_local, avisar, balance_disponible_a_fecha, validar_deposito_no_sobregira_despues, cerrar_meta_si_cumplida, clase_movimiento, nombre_en_aviso, pesos_en_mensaje,
 )
+from observabilidad import registrar_error_servidor
 from security import (
     get_tenant_db,
     iniciar_escritura,
@@ -51,6 +52,7 @@ def crear_apartado(item: ApartadoCreate, conn: sqlite3.Connection = Depends(get_
         raise HTTPException(status_code=400, detail="Ya existe un apartado con ese nombre.")
     except Exception:
         conn.rollback()
+        registrar_error_servidor("error_servidor", "Error al crear la meta", estado=500)   # sin esto el 500 salía sin traza y soporte no podía investigarlo
         raise HTTPException(status_code=500, detail="Error interno al registrar el apartado.")
 
 @router.get("/api/apartados", summary="Listar apartados del tenant")
@@ -173,4 +175,5 @@ def movimiento_apartado(apartado_id: int, mov: MovimientoApartado, conn: sqlite3
         raise
     except Exception as e:
         conn.rollback()
+        registrar_error_servidor("error_servidor", "Error al mover dinero de una meta", estado=500)
         raise HTTPException(status_code=500, detail="Error inesperado al procesar el movimiento del apartado.")

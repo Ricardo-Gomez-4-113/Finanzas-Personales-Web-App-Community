@@ -357,6 +357,24 @@ def _purgar_intentos(ahora: float) -> None:
         for k in sin_bloqueo[: _MAX_CLAVES_LOGIN // 2]:
             del _intentos_fallidos_login[k]
 
+def _expulsar_de_la_categoria_mas_llena() -> None:
+    """Con el contador lleno de claves que ya agotaron su tope, quien llega de último recibía un 429 aunque no hubiera hecho nada (el administrador con
+    su clave correcta, una persona que se registra). Las claves se agrupan por su categoría (lo que va antes de los primeros «:»: `diagnostico`,
+    `ip-login`, `registro-ip`...) y se expulsa el cuarto más viejo de la que más tiene: quien inunda una ruta barata llena SU categoría y es lo que pierde,
+    no los topes de las demás. Debe llamarse con `_candado_login` tomado."""
+    categorias: Dict[str, List[str]] = {}
+    for clave in _intentos_fallidos_login:
+        categorias.setdefault(clave.split(":", 1)[0], []).append(clave)
+    # Los topes por cuenta y el de tokens de escritura no se expulsan primero: borrarlos reiniciaría el contador de una cuenta que se está atacando
+    protegidas = {c for c in categorias if c.endswith("-cuenta") or c.startswith("token-escritura")}
+    candidatas = {c: v for c, v in categorias.items() if c not in protegidas} or categorias
+    llena = max(candidatas.values(), key=len)
+    llena.sort(key=lambda c: _intentos_fallidos_login[c][-1] if _intentos_fallidos_login[c] else 0.0)
+    # Al menos el 5 % del total, para no recorrer 10,000 claves bajo el candado en cada petición durante un ataque
+    for clave in llena[: min(len(llena), max(1, len(llena) // 4, _MAX_CLAVES_LOGIN // 20))]:
+        del _intentos_fallidos_login[clave]
+
+
 def reservar_intento_login(clave: str, limite: int = _MAX_INTENTOS_LOGIN) -> float:
     """Comprueba el límite y anota el intento en un solo paso, antes de verificar la contraseña.
     Así una ráfaga concurrente no evalúa más de _MAX_INTENTOS_LOGIN contraseñas por ventana."""
@@ -372,10 +390,7 @@ def reservar_intento_login(clave: str, limite: int = _MAX_INTENTOS_LOGIN) -> flo
         if clave not in _intentos_fallidos_login and len(_intentos_fallidos_login) >= _MAX_CLAVES_LOGIN:
             _purgar_intentos(ahora)
             if len(_intentos_fallidos_login) >= _MAX_CLAVES_LOGIN:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Demasiados intentos desde distintas cuentas. Intenta de nuevo más tarde."
-                )
+                _expulsar_de_la_categoria_mas_llena()   # lleno de claves con el tope agotado: se hace lugar en vez de bloquear a todo el mundo
         intentos.append(ahora)
         _intentos_fallidos_login[clave] = intentos
         return ahora
@@ -530,6 +545,16 @@ def obtener_ip_cliente(request: Request) -> str:
                 print(f"[SEGURIDAD AVISO] La conexión viene de un proxy de confianza pero la cabecera {nombre} falta o no trae una IP válida: "
                       "se usa la IP del proxy y los topes por IP se vuelven globales. Revisa la configuración del proxy.", flush=True)
     return direct_ip
+
+
+def ip_para_topes(ip: str) -> str:
+    """La IP tal como se cuenta en los topes de intentos: una IPv6 se agrupa por su red /64 (un hogar o un móvil recibe 2^64 direcciones y cambiarlas es
+    gratis: con la dirección completa el tope por IP no frenaba nada); una IPv4 se queda igual. Tiene la misma forma que `huella_ip` usa para IPv6,
+    así que pasarla por `huella_ip` da la misma huella que la dirección original."""
+    normal = _ip_normalizada(ip)
+    if normal and ":" in normal:
+        return str(ipaddress.ip_network(f"{normal}/64", strict=False))
+    return normal or ip
 
 
 def huella_ip(ip: str) -> str:

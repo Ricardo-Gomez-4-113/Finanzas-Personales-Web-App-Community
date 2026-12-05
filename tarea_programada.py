@@ -17,7 +17,7 @@ import time
 import master_db
 from database import get_tenant_conn, get_tenant_path
 from finanzas_core import ahora_local, materializar_recurrentes
-from observabilidad import logger
+from observabilidad import logger, ubicacion_del_error
 
 NOMBRE = "materializar_fijos"
 PERIODO_POR_DEFECTO_MIN = 60
@@ -60,9 +60,11 @@ def ronda(ahora: float = None):
             except Exception as error:   # una cuenta rota no frena a las demás; el registro lleva el tipo del error, nunca sus datos
                 resumen["errores"] += 1
                 # Solo el tipo del error: la traza de una excepción lleva su texto, y ese texto puede traer datos de la cuenta
-                logger.error(type(error).__name__, extra={"evento": "tarea_materializar_fallo", "user_id": cuenta["id"]})
+                logger.error(type(error).__name__, extra={"evento": "tarea_materializar_fallo", "usuario_id": cuenta["id"], "linea": ubicacion_del_error(error)})
     finally:
         master_db.liberar_tarea(NOMBRE, instante)
+    if resumen["errores"]:
+        logger.warning(f"Ronda con errores: {resumen['errores']} cuentas fallaron y {resumen['cuentas']} se procesaron", extra={"evento": "tarea_materializar_resumen"})
     return resumen
 
 

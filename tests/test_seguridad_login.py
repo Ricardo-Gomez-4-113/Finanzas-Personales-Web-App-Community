@@ -484,6 +484,54 @@ def test_la_recuperacion_no_manda_mas_de_10_codigos_al_dia_a_una_cuenta_ni_deja_
     _vaciar_contadores()
 
 
+def test_las_ipv6_de_una_misma_red_comparten_el_tope_y_las_de_otra_red_no():
+    """W-3: con la dirección completa, cambiar de IPv6 dentro de su /64 (gratis) evadía el tope por IP."""
+    assert security.ip_para_topes("2001:db8:1:2:aaaa::1") == security.ip_para_topes("2001:DB8:1:2:bbbb:cccc::9") == "2001:db8:1:2::/64"
+    assert security.ip_para_topes("2001:db8:1:3::1") != security.ip_para_topes("2001:db8:1:2::1")
+    assert security.ip_para_topes("203.0.113.7") == "203.0.113.7" and security.ip_para_topes("::ffff:203.0.113.7") == "203.0.113.7"
+    assert security.huella_ip(security.ip_para_topes("2001:db8:1:2::5")) == security.huella_ip("2001:db8:1:2::5"), "las IP conocidas no cambian de huella"
+    _vaciar_contadores()
+    codigos = []
+    for i in range(LIMITE_IP + 5):   # 25 intentos, cada uno desde otra IPv6 de la MISMA red /64
+        cliente = TestClient(app, client=("127.0.0.1", 50100 + i), headers={"CF-Connecting-IP": f"2001:db8:aaaa:bbbb::{i + 1:x}"})
+        codigos.append(cliente.post("/auth/login", json={"username": f"seg_v6_{i}", "password": CLAVE_MAL}).status_code)
+    assert 429 in codigos and codigos.index(429) >= LIMITE_IP, codigos
+    otra_red = TestClient(app, client=("127.0.0.1", 50300), headers={"CF-Connecting-IP": "2001:db8:aaaa:cccc::1"})
+    assert otra_red.post("/auth/login", json={"username": "seg_v6_x", "password": CLAVE_MAL}).status_code == 401, "otra red /64 no queda bloqueada"
+    _vaciar_contadores()
+
+
+def test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas():
+    """W-4: 10,000 claves con el tope agotado en `diagnostico` hacían que TODA clave nueva (login del admin, registro) recibiera 429."""
+    _vaciar_contadores()
+    ahora = time.time()
+    for i in range(security._MAX_CLAVES_LOGIN):
+        security._intentos_fallidos_login[f"diagnostico:2001:db8:{i:x}::/64"] = [ahora - 10 + j * 0.001 for j in range(6)]   # 6 marcas: ya «bloqueadas»
+    assert len(security._intentos_fallidos_login) == security._MAX_CLAVES_LOGIN
+    marca = security.reservar_intento_login("ip-login:198.51.100.77", limite=LIMITE_IP)   # antes: HTTPException 429
+    assert marca > 0 and "ip-login:198.51.100.77" in security._intentos_fallidos_login
+    assert len(security._intentos_fallidos_login) < security._MAX_CLAVES_LOGIN, "se hizo lugar"
+    # Y por la API: el administrador con su contraseña correcta entra aunque el contador estuviera lleno
+    _vaciar_contadores()
+    for i in range(security._MAX_CLAVES_LOGIN):
+        security._intentos_fallidos_login[f"diagnostico:2001:db8:{i:x}::/64"] = [ahora - 10 + j * 0.001 for j in range(6)]
+    _crear_usuario("seg_lleno")
+    nuevo = TestClient(app, client=("127.0.0.1", 50400), headers={"CF-Connecting-IP": "198.51.100.88"})
+    assert nuevo.post("/auth/login", json={"username": "seg_lleno", "password": PASS}).status_code == 200
+    _vaciar_contadores()
+
+
+def test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo():
+    """W-5: los DELETE con cuerpo JSON (borrar la cuenta) se leían completos antes de autenticar."""
+    grande = b'{"current_password": "' + b"x" * (300 * 1024) + b'"}'
+    cliente = TestClient(app)
+    for ruta in ("/auth/delete-account", "/admin/users/2"):
+        r = cliente.request("DELETE", ruta, content=grande, headers={"content-type": "application/json"})
+        assert r.status_code == 413, (ruta, r.status_code)
+    r = cliente.request("DELETE", "/auth/delete-account", json={"current_password": "x"})
+    assert r.status_code in (401, 403), "un DELETE pequeño sigue llegando a la autenticación"
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -506,6 +554,9 @@ if __name__ == "__main__":
         (test_la_ip_real_solo_se_lee_de_la_cabecera_elegida_y_sin_ella_no_se_cree_a_nadie, test_la_ip_real_solo_se_lee_de_la_cabecera_elegida_y_sin_ella_no_se_cree_a_nadie),
         (test_la_huella_de_una_ip_no_la_revela_y_las_ipv6_de_una_misma_red_comparten_huella, test_la_huella_de_una_ip_no_la_revela_y_las_ipv6_de_una_misma_red_comparten_huella),
         (test_la_recuperacion_no_manda_mas_de_10_codigos_al_dia_a_una_cuenta_ni_deja_a_una_ip_pedirlos_para_muchas, test_la_recuperacion_no_manda_mas_de_10_codigos_al_dia_a_una_cuenta_ni_deja_a_una_ip_pedirlos_para_muchas),
+        (test_las_ipv6_de_una_misma_red_comparten_el_tope_y_las_de_otra_red_no, test_las_ipv6_de_una_misma_red_comparten_el_tope_y_las_de_otra_red_no),
+        (test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas, test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas),
+        (test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo, test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo),
     ]
     with TestClient(app):  # arranque de la app: crea la base maestra antes de las pruebas
         _crear_usuario("seg_ini")

@@ -38,6 +38,7 @@ from finanzas_core import (
     validar_comprometido_dentro_de_ingresos_fijos,
 )
 from mercado import obtener_tasas_cambio, TASA_MXN_RESPALDO, TASA_EUR_RESPALDO
+from observabilidad import registrar_error_servidor
 from security import (
     get_tenant_db,
     iniciar_escritura,
@@ -368,6 +369,7 @@ def pasar_movimiento_a_meta(id_transaccion: int, req: PasarAMeta, conn: sqlite3.
         raise
     except Exception:
         conn.rollback()
+        registrar_error_servidor("error_servidor", "Error al pasar un movimiento a una meta", estado=500)
         raise HTTPException(status_code=500, detail="Error inesperado al pasar el movimiento a la meta.")
 
 
@@ -404,6 +406,7 @@ def sacar_movimiento_de_meta(id_transaccion: int, req: SacarDeMeta, conn: sqlite
         raise
     except Exception:
         conn.rollback()
+        registrar_error_servidor("error_servidor", "Error al sacar un movimiento de una meta", estado=500)
         raise HTTPException(status_code=500, detail="Error inesperado al sacar el movimiento de la meta.")
 
 

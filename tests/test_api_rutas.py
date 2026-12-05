@@ -1102,6 +1102,25 @@ def test_excel_trae_el_tipo_de_activo_y_dice_la_verdad_de_las_cotizaciones_y_del
     assert "no se pudieron cotizar" not in limpio["Inversiones & Allocation"]["A2"].value and "aproximado" not in limpio.worksheets[0]["A2"].value
 
 
+def test_el_balance_del_excel_y_del_resumen_no_cuenta_lo_fechado_en_el_futuro(client):
+    """B-3: con un bono de $5,000 fechado dentro de 3 meses, el tablero decía $1,000 disponibles y el Excel y el resumen (que lee el asistente) $6,000."""
+    import io
+    import openpyxl
+    from datetime import timedelta
+    _crear_usuario("ruta_balance_hoy")
+    h = _login(client, "ruta_balance_hoy")
+    hoy = _hoy_de_la_app()
+    cat = client.get("/api/categorias", headers=h).json()
+    ing = next(c["id"] for c in cat if c["tipo"] == "ingreso")
+    assert client.post("/api/transacciones", json={"fecha": (hoy - timedelta(days=3)).isoformat(), "monto": 1000, "tipo": "ingreso", "categoria_id": ing, "descripcion": "Sueldo"}, headers=h).status_code in (200, 201)
+    assert client.post("/api/transacciones", json={"fecha": (hoy + timedelta(days=90)).isoformat(), "monto": 5000, "tipo": "ingreso", "categoria_id": ing, "descripcion": "Bono futuro"}, headers=h).status_code in (200, 201)
+    resumen = client.get("/api/resumen?moneda_base=MXN", headers=h).json()
+    assert resumen["periodo"]["disponible"] == 1000.0 and resumen["balance"] == 1000.0 and resumen["ingresos"] == 1000.0, (resumen["periodo"]["disponible"], resumen["balance"], resumen["ingresos"])
+    libro = openpyxl.load_workbook(io.BytesIO(client.get("/api/exportar-excel?moneda_base=MXN", headers=h).content))
+    celdas = {f[0]: f[1] for f in libro["Resumen General"].iter_rows(min_row=6, max_row=20, max_col=2, values_only=True) if f[0]}
+    assert celdas["Balance en Efectivo Disponible"] == 1000.0, celdas["Balance en Efectivo Disponible"]
+
+
 def test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client):
     """Hallazgo de la auditoría: una descripción, un nombre de meta o un ticker que empieza con = + - @ no puede abrirse
     como fórmula en Excel."""
@@ -1226,6 +1245,7 @@ if __name__ == "__main__":
             (test_otra_conexion_espera_el_bloqueo_de_la_peticion_y_una_version_vieja_da_409, lambda: test_otra_conexion_espera_el_bloqueo_de_la_peticion_y_una_version_vieja_da_409(client)),
             (test_moneda_base_eur_convierte_gastos_y_excel, lambda: test_moneda_base_eur_convierte_gastos_y_excel(client)),
             (test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur, lambda: test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur(client)),
+            (test_el_balance_del_excel_y_del_resumen_no_cuenta_lo_fechado_en_el_futuro, lambda: test_el_balance_del_excel_y_del_resumen_no_cuenta_lo_fechado_en_el_futuro(client)),
             (test_excel_guarda_como_texto_lo_que_escribe_el_usuario, lambda: test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client)),
             (test_ingreso_fijo_que_sostiene_gastos_no_se_borra, lambda: test_ingreso_fijo_que_sostiene_gastos_no_se_borra(client)),
             (test_la_regla_de_contrasena_es_la_misma_en_todas_las_puertas, lambda: test_la_regla_de_contrasena_es_la_misma_en_todas_las_puertas(client)),

@@ -574,7 +574,7 @@ def test_ligar_un_fijo_a_una_meta_liga_tambien_su_tarjeta_y_los_demas_fijos_de_e
     conn = _bd()
     _ingreso(conn, 100000)
     _ingreso_fijo(conn, 20000)
-    meta = _meta(conn, 100000)
+    meta = _meta(conn, 10_000_000)   # objetivo enorme: con uno de $100,000 la meta se cumplía según el día del año en que corriera la prueba (los fijos arrancan en marzo)
     conn.execute("UPDATE presupuesto_config SET ingreso_base = 3000000, frecuencia = 'mensual', dia_pago = 1 WHERE id = 1")
     conn.execute("INSERT INTO presupuesto_tarjetas (nombre, icono, color, porcentaje, monto, dia_pago) VALUES ('NU', 'wallet', 'gold', 10.0, 500000, 5)")
     tarjeta = _filas(conn, "SELECT id FROM presupuesto_tarjetas WHERE nombre = 'NU'")[0]["id"]

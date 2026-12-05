@@ -7,6 +7,7 @@ vinculado, de administradores ni de nadie que no haya escaneado el QR. Sin el se
 """
 
 import hmac
+import logging
 import os
 from typing import Optional
 
@@ -18,12 +19,14 @@ from asistente import avisos, cupo, pase, vinculos
 from asistente.acceso import asistente_habilitado
 from asistente.permisos import plantilla_de_escritura
 from asistente.tokens import AsistenteDesactivado, emitir_token
-from security import clave_bloqueada, obtener_ip_cliente, reservar_intento_login
+from security import clave_bloqueada, ip_para_topes, obtener_ip_cliente, reservar_intento_login
 
 router = APIRouter(prefix="/internal/asistente", include_in_schema=False)
 
 LARGO_MINIMO_SECRETO = 32
 MAX_FALLOS_POR_IP = 20
+MAX_TOKENS_ESCRITURA_POR_CHAT = 10     # en la ventana de 5 minutos del contador: un chat confirma una propuesta por token, a mano
+MAX_TOKENS_ESCRITURA_GLOBAL = 200
 MAX_TOKENS_POR_LLAMADA = 500_000   # un turno real gasta unos miles. El motor corta un turno que pasa de 250,000 (motor.MAX_TOKENS_POR_TURNO): si este tope fuera menor, lo gastado de más se rechazaba con 422 y no se contaba en el día
 # El bot llega directo por la red de Docker; el tráfico que pasa por un proxy o túnel inversor trae alguna de estas cabeceras
 CABECERAS_DE_PROXY = ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded", "cf-ray", "true-client-ip")
@@ -76,7 +79,7 @@ def _exigir_secreto(request: Request, variable: str) -> None:
     secreto = os.environ.get(variable, "").strip()
     if len(secreto) < LARGO_MINIMO_SECRETO or any(c in request.headers for c in CABECERAS_DE_PROXY):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")   # sin secreto, o llegando desde fuera por un proxy: no existe
-    clave_ip = f"ip-interno:{variable}:{obtener_ip_cliente(request)}"
+    clave_ip = f"ip-interno:{variable}:{ip_para_topes(obtener_ip_cliente(request))}"
     if clave_bloqueada(clave_ip, MAX_FALLOS_POR_IP):   # una IP que ya falló demasiado no sigue adivinando, ni siquiera con el secreto bueno
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Demasiados intentos.")
     recibido = request.headers.get("x-asistente-secreto", "")
@@ -133,6 +136,17 @@ def token_del_chat(cuerpo: TokenRequest):
     if cuerpo.escritura and not plantilla_de_escritura(cuerpo.metodo, cuerpo.ruta):
         # Un token de escritura se pide para una operación concreta de la lista del asistente, y solo sirve para ella
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Un token de escritura se pide para una operación concreta del asistente.")
+    if cuerpo.escritura:
+        # Un token de escritura debería pedirse solo cuando la persona pulsó «Confirmar»: tope por chat y global (si el bot se compromete, no emite sin límite)
+        # y una línea de auditoría por cada uno (cuenta y operación, sin importes ni cuerpo), para ver un abuso en app.log.
+        try:
+            reservar_intento_login(f"token-escritura:{cuerpo.chat_id}", limite=MAX_TOKENS_ESCRITURA_POR_CHAT)
+            reservar_intento_login("token-escritura-global", limite=MAX_TOKENS_ESCRITURA_GLOBAL)
+        except HTTPException:
+            logging.getLogger("finanzas").warning("Demasiados tokens de escritura pedidos por el bot", extra={"evento": "asistente_token_escritura_limite", "usuario_id": cuenta["id"]})
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Demasiadas confirmaciones seguidas. Espera unos minutos.")
+        logging.getLogger("finanzas").info("Token de escritura emitido al bot", extra={"evento": "asistente_token_escritura", "usuario_id": cuenta["id"], "metodo": cuerpo.metodo,
+                                                                                         "ruta": plantilla_de_escritura(cuerpo.metodo, cuerpo.ruta)})
     try:
         return {"token": emitir_token(cuenta["id"], escritura=cuerpo.escritura, metodo=cuerpo.metodo, ruta=cuerpo.ruta)}
     except AsistenteDesactivado:

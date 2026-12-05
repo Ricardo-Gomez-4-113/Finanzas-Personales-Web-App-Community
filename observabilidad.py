@@ -122,6 +122,13 @@ def directorio_por_defecto() -> str:
     return os.environ.get("FINANZAS_LOG_DIR") or os.path.join(DATA_DIR, "logs")
 
 
+def ubicacion_del_error(error: BaseException, marcos: int = 3) -> str:
+    """Dónde falló una excepción (archivo:línea función, de adentro hacia afuera) SIN su texto: el texto de un error puede traer datos de la cuenta, el
+    lugar no. Sirve para investigar un fallo que se registra solo por su tipo."""
+    pila = traceback.extract_tb(error.__traceback__)[-marcos:]
+    return " < ".join(f"{os.path.basename(m.filename)}:{m.lineno} {m.name}" for m in reversed(pila)) or "?"
+
+
 def registrar_error_servidor(evento: str, mensaje: str, excepcion: BaseException = None, **campos):
     """Error del servidor con su traza. Sin excepción explícita, toma la que esté en curso dentro de un except."""
     exc_info = (type(excepcion), excepcion, excepcion.__traceback__) if excepcion else True

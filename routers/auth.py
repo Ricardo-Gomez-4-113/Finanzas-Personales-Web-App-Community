@@ -20,6 +20,7 @@ from security import (
     anotar_fallo_de_cuenta,
     limpiar_fallos_de_cuenta,
     huella_ip,
+    ip_para_topes,
     obtener_ip_cliente,
     hash_password,
     clave_aceptable,
@@ -130,7 +131,7 @@ def login(credentials: LoginRequest, request: Request):
     4. Registra la auditoría: actualiza last_login e incrementa login_count.
     5. Emite el token JWT firmado con sub, username, role y db_name.
     """
-    client_ip = obtener_ip_cliente(request)
+    client_ip = ip_para_topes(obtener_ip_cliente(request))
     marca_ip = reservar_intento_login_ip(client_ip)
     clave_tasa = f"{client_ip}:{credentials.username.strip().lower()}"
     reservar_intento_login(clave_tasa)
@@ -298,7 +299,7 @@ def forgot_password(req: ForgotPasswordRequest, background_tasks: BackgroundTask
             detail="El servicio de envío de correos no está configurado en este servidor. Por favor, solicita asistencia directamente al administrador del sistema para restablecer tu contraseña."
         )
 
-    client_ip = obtener_ip_cliente(request)
+    client_ip = ip_para_topes(obtener_ip_cliente(request))
     reservar_intento_login(f"forgot-ip:{client_ip}", limite=10)   # una IP no puede pedir códigos para muchas cuentas sin freno (correo masivo)
     clave_tasa = f"forgot:{client_ip}:{req.identifier.strip().lower()}"
     # Cada solicitud cuenta igual, exista o no la cuenta: no hay oráculo ni bloqueo por tercero
@@ -321,7 +322,7 @@ def reset_password(req: ResetPasswordRequest, request: Request):
     Restablece la contraseña utilizando el código de 6 dígitos recibido por correo.
     Aplica una política de seguridad estricta: máximo 2 intentos fallidos antes de invalidar el código.
     """
-    client_ip = obtener_ip_cliente(request)
+    client_ip = ip_para_topes(obtener_ip_cliente(request))
     clave_tasa = f"reset:{client_ip}:{req.identifier.strip().lower()}"
     reservar_intento_login(clave_tasa)
 

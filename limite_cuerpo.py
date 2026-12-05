@@ -13,7 +13,7 @@ LIMITE_RESTAURACION_BYTES = 51 * 1024 * 1024
 RUTA_RESTAURACION = "/api/restore"
 LIMITE_ARCHIVO_ASISTENTE_BYTES = 5 * 1024 * 1024 + 256 * 1024   # una foto de 5 MB (el tope del asistente) más la cabecera multipart
 RUTA_ARCHIVO_ASISTENTE = "/api/asistente/web/mensaje-archivo"
-METODOS_CON_CUERPO = {"POST", "PUT", "PATCH"}
+METODOS_CON_CUERPO = {"POST", "PUT", "PATCH", "DELETE"}   # DELETE también: /auth/delete-account y /admin/users/{id} declaran un cuerpo JSON que FastAPI lee antes de autenticar
 MENSAJE_EXCEDIDO = "La petición supera el tamaño máximo permitido."
 
 

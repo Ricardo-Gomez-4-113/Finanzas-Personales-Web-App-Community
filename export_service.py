@@ -162,12 +162,16 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
     total_ingresos_mxn = sum(float(t["monto"]) for t in transacciones if t["tipo"] == "ingreso")
     total_gastos_mxn = sum(float(t["monto"]) for t in transacciones if t["tipo"] == "gasto")
     balance_mxn = total_ingresos_mxn - total_gastos_mxn
+    # El efectivo disponible es el de HOY: lo fechado hacia adelante todavía no se recibió ni se gastó (el tablero y el asistente lo cuentan igual)
+    hoy_iso = ahora_local().date().isoformat()
+    balance_hoy_mxn = sum((float(t["monto"]) if t["tipo"] == "ingreso" else -float(t["monto"])) for t in transacciones if str(t["fecha"])[:10] <= hoy_iso)
     total_apartados_mxn = sum(float(a["monto_actual"]) for a in apartados)
 
     # Conversión a la divisa base seleccionada
     ingresos_base = round(total_ingresos_mxn * factor_mxn_a_base, 2)
     gastos_base = round(total_gastos_mxn * factor_mxn_a_base, 2)
     balance_base = round(balance_mxn * factor_mxn_a_base, 2)
+    balance_hoy_base = round(balance_hoy_mxn * factor_mxn_a_base, 2)
     apartados_base = round(total_apartados_mxn * factor_mxn_a_base, 2)
     
     # Patrimonio Neto = Balance Disponible + Ahorro en Sobres/Metas + Valor de Inversiones
@@ -247,7 +251,7 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
 
     kpis = [
         ("Patrimonio Neto Total", patrimonio_neto, "Metas y sobres de ahorro + Inversiones"),
-        ("Balance en Efectivo Disponible", balance_base, "Flujo de caja libre y disponible (Ingresos - Gastos)"),
+        ("Balance en Efectivo Disponible", balance_hoy_base, "Ingresos - Gastos con fecha de hoy o anterior (lo programado después no cuenta)"),
         ("Total en Sobres de Ahorro / Metas", apartados_base, "Capital reservado en fondos de emergencia y metas"),
         ("Valor de Mercado del Portafolio", total_inv_valor, "Valuación actual de mercado de acciones y ETFs"),
         ("Capital Invertido Inicial", total_inv_invertido, "Costo base ponderado de compra"),

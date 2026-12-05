@@ -71,7 +71,7 @@ class ModeloGemini:
                                   parameters_json_schema=d["parametros"]) for d in declaraciones])]
         config = t.GenerateContentConfig(system_instruction=instrucciones, tools=herramientas,
                                          automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),
-                                         temperature=0.2)
+                                         temperature=0.2, max_output_tokens=8192)   # tope propio de la respuesta (en los modelos que razonan cuenta también el razonamiento)
         contenidos = self._contenidos(mensajes)
         try:
             respuesta = self._cliente.models.generate_content(model=self.modelo, contents=contenidos, config=config)

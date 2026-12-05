@@ -2510,10 +2510,11 @@ def calcular_resumen(conn: sqlite3.Connection, moneda_base: str, tasa_usd_mxn: f
     def conv(monto: float, origen: str = "MXN") -> float:
         return convertir(monto, origen, moneda_base_upper, tasa_usd_mxn, tasa_usd_eur)
 
-    cursor.execute("SELECT SUM(monto) / 100.0 as total FROM transacciones WHERE tipo='ingreso'")
+    # Hasta hoy, como el disponible del tablero: un ingreso o un gasto con fecha futura todavía no ocurre (el asistente lee este balance como el efectivo)
+    cursor.execute("SELECT SUM(monto) / 100.0 as total FROM transacciones WHERE tipo='ingreso' AND substr(fecha, 1, 10) <= ?", (hoy.isoformat(),))
     ingresos = cursor.fetchone()["total"] or 0.0
 
-    cursor.execute("SELECT SUM(monto) / 100.0 as total FROM transacciones WHERE tipo='gasto'")
+    cursor.execute("SELECT SUM(monto) / 100.0 as total FROM transacciones WHERE tipo='gasto' AND substr(fecha, 1, 10) <= ?", (hoy.isoformat(),))
     gastos = cursor.fetchone()["total"] or 0.0
 
     cursor.execute("SELECT SUM(monto_actual) / 100.0 as total FROM apartados")

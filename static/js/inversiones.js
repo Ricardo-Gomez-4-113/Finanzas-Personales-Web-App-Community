@@ -2,7 +2,7 @@
  * static/js/inversiones.js - Posiciones bursátiles, dona de asignación, buscador y sincronización.
  */
 
-import { abrirModalFormulario, actualizarIndicadorTasa, apiFetch, avisoFormulario, cerrarModalFormulario, colorVar, escapeHTML, estado, fmt, leerJson, montoHTML, formatErrorDetail, recargar, toast } from './core.js';
+import { abrirModalFormulario, actualizarIndicadorTasa, apiFetch, avisoFormulario, cerrarModalFormulario, colorVar, escapeHTML, estado, fmt, leerJson, montoHTML, formatErrorDetail, recargar, toast, falloDeCarga } from './core.js';
 import { confirmar } from './confirmar.js';
 
 
@@ -131,8 +131,7 @@ export async function cargarInversiones() {
         pintarAsignacionTipos(asignacion);
 
     } catch (error) {
-        if (error.esHttp) toast(error.message, 'error');
-        console.error("Error al cargar inversiones:", error);
+        falloDeCarga(error, 'cargar las inversiones');
     }
 }
 

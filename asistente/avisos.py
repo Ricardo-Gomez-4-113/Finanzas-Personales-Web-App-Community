@@ -17,6 +17,7 @@ import master_db
 from asistente import vinculos
 from database import get_tenant_conn
 from finanzas_core import ahora_local
+from observabilidad import logger, ubicacion_del_error
 
 MAX_INTENTOS = 5
 VIGENCIA_HORAS = 24
@@ -58,24 +59,34 @@ def reclamar(limite=LIMITE_POR_RONDA, ahora=None):
         destino = _base_de(chat_id)
         if destino is None:
             continue
-        conn = get_tenant_conn(destino[1])
         try:
-            # Un reclamo vencido es un intento que no se confirmó (el bot murió, o la app no recibió su resultado): cuenta, para que un bot que siempre
-            # muere con el aviso en la mano no lo reenvíe cada 10 minutos durante 24 horas. La entrega es «al menos una vez»: si Telegram sí lo aceptó
-            # pero el resultado no llegó, puede repetirse.
-            conn.execute("UPDATE notificaciones SET entrega_telegram = ?, intentos_telegram = intentos_telegram + 1 WHERE entrega_telegram = ? AND reclamado_en < ?",
-                         (PENDIENTE, RECLAMADO, reclamo_viejo))
-            filas = conn.execute(
-                "SELECT id, titulo, texto FROM notificaciones WHERE entrega_telegram = ? AND intentos_telegram < ? AND creada_en >= ? ORDER BY id LIMIT ?",
-                (PENDIENTE, MAX_INTENTOS, desde, limite - len(salida))).fetchall()
-            for fila in filas:
-                tomado = conn.execute("UPDATE notificaciones SET entrega_telegram = ?, reclamado_en = ? WHERE id = ? AND entrega_telegram = ?",
-                                      (RECLAMADO, _texto(ahora), fila["id"], PENDIENTE)).rowcount
-                if tomado == 1:
-                    salida.append({"chat_id": chat_id, "id": fila["id"], "titulo": fila["titulo"], "texto": fila["texto"]})
-            conn.commit()
-        finally:
-            conn.close()
+            salida.extend(_reclamar_de(destino, chat_id, ahora, desde, reclamo_viejo, limite - len(salida)))
+        except Exception as error:   # una cuenta rota (base dañada, bloqueada) no corta los avisos de las demás
+            logger.error(type(error).__name__, extra={"evento": "avisos_cuenta_fallo", "usuario_id": destino[0]["id"], "linea": ubicacion_del_error(error)})
+    return salida
+
+
+def _reclamar_de(destino, chat_id, ahora, desde, reclamo_viejo, restantes):
+    """Reclama los avisos pendientes de UNA cuenta (hasta `restantes`)."""
+    salida = []
+    conn = get_tenant_conn(destino[1])
+    try:
+        # Un reclamo vencido es un intento que no se confirmó (el bot murió, o la app no recibió su resultado): cuenta, para que un bot que siempre
+        # muere con el aviso en la mano no lo reenvíe cada 10 minutos durante 24 horas. La entrega es «al menos una vez»: si Telegram sí lo aceptó
+        # pero el resultado no llegó, puede repetirse.
+        conn.execute("UPDATE notificaciones SET entrega_telegram = ?, intentos_telegram = intentos_telegram + 1 WHERE entrega_telegram = ? AND reclamado_en < ?",
+                     (PENDIENTE, RECLAMADO, reclamo_viejo))
+        filas = conn.execute(
+            "SELECT id, titulo, texto FROM notificaciones WHERE entrega_telegram = ? AND intentos_telegram < ? AND creada_en >= ? ORDER BY id LIMIT ?",
+            (PENDIENTE, MAX_INTENTOS, desde, restantes)).fetchall()
+        for fila in filas:
+            tomado = conn.execute("UPDATE notificaciones SET entrega_telegram = ?, reclamado_en = ? WHERE id = ? AND entrega_telegram = ?",
+                                  (RECLAMADO, _texto(ahora), fila["id"], PENDIENTE)).rowcount
+            if tomado == 1:
+                salida.append({"chat_id": chat_id, "id": fila["id"], "titulo": fila["titulo"], "texto": fila["texto"]})
+        conn.commit()
+    finally:
+        conn.close()
     return salida
 
 

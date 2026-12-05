@@ -5,15 +5,15 @@
 import { cerrarModalCrearUsuario, cerrarModalEditarUsuario } from './admin.js';
 import { cargarApartados, cerrarModalCrearApartado } from './apartados.js';
 import { cerrarModalRecuperarPassword, cerrarSesionLimpia, establecerSesionActiva, mostrarVistaLanding, mostrarVistaLogin, verificarSesionInicial } from './auth.js';
-import { apiFetch, conTituloPrivado, desdeMXN, escapeHTML, estado, etiquetaPeriodo, fmt, leerJson, montoHTML, montoMxnHTML, toast } from './core.js';
+import { apiFetch, conTituloPrivado, desdeMXN, escapeHTML, estado, etiquetaPeriodo, fmt, leerJson, montoHTML, montoMxnHTML, toast, falloDeCarga, cargarTiposCambio } from './core.js';
 import { actualizarGrafica, actualizarGraficaCategorias, renderPeriodo } from './dashboard.js';
 import { renderCintaPeriodos } from './cinta_periodos.js';
 import { cargarInversiones, cerrarModalEditarInversion, cerrarModalNuevaPosicion, inicializarBuscadorTickers } from './inversiones.js';
-import { cargarRecurrentes, cerrarModalNuevoFijo } from './recurrentes.js?v=e5df0d1299';
+import { cargarRecurrentes, cerrarModalNuevoFijo } from './recurrentes.js?v=d9c4d1a81a';
 import { cargarCategorias, cerrarModalEditarTransaccion, cerrarModalNuevoMovimiento, renderTablaMovimientos } from './movimientos.js';
 import { cerrarModalLegal, cerrarSidebarMobile, cerrarUserDropdown, inicializarAccesibilidadModales, inicializarEstadoSidebar, inicializarMenuUsuario, inicializarTabs } from './ui.js';
 import { inicializarCalculadoraRF } from './calculadora_rf.js';
-import { cargarPresupuesto, cerrarModalTarjetaPresupuesto, inicializarPresupuesto } from './presupuesto.js?v=e5df0d1299';
+import { cargarPresupuesto, cerrarModalTarjetaPresupuesto, inicializarPresupuesto } from './presupuesto.js?v=d9c4d1a81a';
 import './respaldo.js'; // registra handlers de Excel y respaldo en window
 import './comentarios.js'; // registra el envío de comentarios en window
 import './asistente_web.js'; // la burbuja del asistente (se monta sola con la sesión)
@@ -43,8 +43,7 @@ async function cargarMovimientos() {
         document.getElementById('inicio-vacio')?.classList.toggle('hidden', dataTrans.length > 0);
         renderTablaMovimientos();
     } catch (error) {
-        if (error.esHttp) toast(error.message, 'error');
-        console.error("Error al cargar movimientos:", error);
+        falloDeCarga(error, 'cargar los movimientos');
     }
 }
 
@@ -153,6 +152,9 @@ export async function cargarDatos() {
             console.error("Error al actualizar datos:", resultado.reason);
         }
     };
+    // El tipo de cambio se refresca cada 5 minutos: antes se pedía una sola vez al abrir la sesión y, si Yahoo estaba caído entonces, las listas se convertían
+    // con el valor de respaldo toda la sesión mientras las tarjetas del Resumen ya traían la tasa real
+    if (!estado.tasasConsultadasEn || Date.now() - estado.tasasConsultadasEn > 5 * 60 * 1000) await cargarTiposCambio();
     // El resumen va primero: fija la ventana del periodo que usa la lista de movimientos
     registrar((await Promise.allSettled([cargarResumen(gen)]))[0]);
     (await Promise.allSettled([
