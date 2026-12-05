@@ -126,8 +126,10 @@ def generar_reporte_excel(moneda_base: str = "MXN", conn: sqlite3.Connection = N
         moneda_activo = (inv["moneda"] or "USD").upper()
 
         # Montos consolidados en la moneda base del reporte
-        cap_inv = round(convertir(cant * costo_prom, moneda_activo, moneda_base, tasa_usd_mxn, tasa_usd_eur), 2)
-        val_mkt = round(convertir(cant * precio_act, moneda_activo, moneda_base, tasa_usd_mxn, tasa_usd_eur), 2)
+        # Igual que `valorar_posiciones` (Inversiones y Resumen): primero se redondea al centavo en la moneda de la posición y luego se convierte; así el
+        # total del Excel coincide al centavo con el de las pantallas
+        cap_inv = round(convertir(round(cant * costo_prom, 2), moneda_activo, moneda_base, tasa_usd_mxn, tasa_usd_eur), 2)
+        val_mkt = round(convertir(round(cant * precio_act, 2), moneda_activo, moneda_base, tasa_usd_mxn, tasa_usd_eur), 2)
         pnl = round(val_mkt - cap_inv, 2)
         pnl_pct = (pnl / cap_inv) if cap_inv > 0 else 0.0
 

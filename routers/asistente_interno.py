@@ -159,7 +159,9 @@ def reservar_cupo(cuerpo: CupoRequest):
     cuenta = vinculos.usuario_de_chat(cuerpo.chat_id)
     if not cuenta or cuenta["id"] != cuerpo.cuenta_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat sin vínculo.")
-    if not cuenta.get("asistente", True):
+    # La misma regla que el canal web (interruptor del administrador y, en el SaaS, el plan): antes aquí solo se miraba el interruptor y una cuenta sin plan
+    # gastaba el modelo hasta que la ronda horaria lo apagaba
+    if not cuenta.get("asistente", True) or not asistente_habilitado(master_db.get_user_by_id(cuenta["id"]) or {}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="El asistente está desactivado para esta cuenta.")
     return {"limite": cupo.por_defecto.reservar(cuenta["id"], cuerpo.con_medio)}
 

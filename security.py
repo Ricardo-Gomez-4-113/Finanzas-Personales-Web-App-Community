@@ -12,6 +12,7 @@ Este módulo implementa:
 
 import os
 import threading
+import secrets
 import time
 import hashlib
 import hmac
@@ -53,7 +54,9 @@ JWT_PLACEHOLDERS = {
 }
 
 SECRET_KEY = (os.environ.get("JWT_SECRET_KEY") or "").strip()
-if not SECRET_KEY or SECRET_KEY.lower() in JWT_PLACEHOLDERS or len(SECRET_KEY) < 32:
+# La clave de ejemplo de .env.test está en el repositorio (es pública): solo se acepta en un entorno de pruebas declarado, nunca en un servidor accesible
+_CLAVE_DE_EJEMPLO_PUBLICA = ("no-usar-en-produccion" in SECRET_KEY.lower() or "solo-para-pruebas" in SECRET_KEY.lower()) and os.environ.get("FINANZAS_MODO_PRUEBA") != "1"
+if not SECRET_KEY or SECRET_KEY.lower() in JWT_PLACEHOLDERS or len(SECRET_KEY) < 32 or _CLAVE_DE_EJEMPLO_PUBLICA:
     raise RuntimeError(
         "\n"
         "===============================================================================\n"
@@ -176,6 +179,7 @@ def claims_sesion(user: Dict[str, Any]) -> Dict[str, Any]:
         "db_name": user["db_name"],
         "email": user.get("email"),
         "pwd": huella_clave(user["password_hash"]),
+        "jti": secrets.token_hex(16),   # identifica ESTA sesión: cerrarla (POST /auth/logout) la revoca sin tocar las demás
     }
 
 HASH_SENUELO: Optional[str] = None
@@ -228,6 +232,9 @@ def verify_token(request: Request, token: Optional[str] = Depends(oauth2_scheme)
 
     if uso == USO_ESCRITURA and not master_db.consumir_jti(payload.get("jti"), payload.get("exp")):   # ya pasó la lista blanca: una petición por token
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Este token de escritura ya se usó.")
+
+    if uso is None and payload.get("jti") and master_db.sesion_revocada(payload["jti"]):
+        raise cred_exception   # la persona cerró esta sesión: el token no vale aunque no haya vencido
 
     user_id = payload.get("sub")
     if not user_id:

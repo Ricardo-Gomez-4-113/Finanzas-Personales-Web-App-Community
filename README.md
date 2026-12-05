@@ -316,7 +316,7 @@ set -a; . ./.env.test; set +a      # carga las variables de prueba
 uvicorn main:app --reload --port 8001
 ```
 
-* Aplicación: http://127.0.0.1:8001 (usuario `admin`, contraseña `admin123`)
+* Aplicación: http://127.0.0.1:8001 (usuario `admin`, contraseña `Prueba-Local-9x7Qm2Lw`)
 * Documentación de la API: http://127.0.0.1:8001/docs
 * Para empezar de cero, borra la carpeta `data/`.
 

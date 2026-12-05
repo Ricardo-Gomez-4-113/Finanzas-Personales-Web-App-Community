@@ -225,6 +225,9 @@ export async function iniciarSesion(e) {
  */
 export async function logoutUsuario() {
     if (await confirmar({ titulo: 'Cerrar sesión', mensaje: '¿Deseas cerrar tu sesión actual?', aceptar: 'Cerrar sesión' })) {
+        // Se avisa al servidor para que este token deje de valer (borrarlo del navegador no lo invalida); si no llega, la sesión igual se cierra aquí
+        const token = localStorage.getItem('jwt_token');
+        if (token) fetch('/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true }).catch(() => {});
         cerrarSesionLimpia();
     }
 }

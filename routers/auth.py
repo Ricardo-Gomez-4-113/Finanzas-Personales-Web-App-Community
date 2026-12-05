@@ -9,6 +9,8 @@ from typing import Literal, Optional, Dict, Any
 import master_db
 from security import (
     claims_sesion,
+    decode_access_token,
+    oauth2_scheme,
     hash_senuelo,
     huella_clave,
     reservar_intento_login,
@@ -197,6 +199,16 @@ def login(credentials: LoginRequest, request: Request):
         }
     }
 
+@router.post("/auth/logout", summary="Cerrar sesión: el token de esta sesión deja de valer")
+def cerrar_sesion(token: Optional[str] = Depends(oauth2_scheme), current_user: Dict[str, Any] = Depends(verify_token)):
+    """Antes cerrar sesión solo borraba el token del navegador: uno copiado (un equipo compartido, una extensión) seguía valiendo hasta 8 horas.
+    Solo revoca ESTA sesión; las de otros dispositivos siguen abiertas."""
+    payload = decode_access_token(token or "") or {}
+    if payload.get("uso") is None and payload.get("jti"):
+        master_db.revocar_sesion(payload["jti"], int(payload.get("exp") or 0))
+    return {"status": "ok"}
+
+
 @router.get("/auth/me", summary="Datos del usuario activo")
 def get_mi_perfil(current_user: Dict[str, Any] = Depends(verify_token)):
     """Retorna la información del usuario en sesión a partir de su JWT."""
@@ -342,6 +354,7 @@ def reset_password(req: ResetPasswordRequest, request: Request):
     master_db.update_user_password(user["id"], hash_password(req.new_password))
     limpiar_fallos_login(clave_tasa)
     limpiar_fallos_login(f"recuperacion-cuenta:{user['id']}")
+    limpiar_fallos_de_cuenta(user["username"])   # quien recupera la clave por su correo no sigue bloqueada por fallos ajenos (W-6)
     return {
         "mensaje": f"¡Contraseña actualizada exitosamente para '{user['username']}'! Ya puedes iniciar sesión con tu nueva contraseña."
     }

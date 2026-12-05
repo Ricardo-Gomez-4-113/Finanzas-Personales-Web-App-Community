@@ -225,6 +225,14 @@ def init_master_db() -> None:
             )
         """)
 
+        # Sesiones cerradas a propósito: el token de una sesión cerrada deja de valer aunque no haya vencido (8 h). Se guarda su identificador hasta que venza.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sesiones_revocadas (
+                jti TEXT PRIMARY KEY,
+                vence INTEGER NOT NULL
+            )
+        """)
+
         # Tareas que la app hace sola: una fila por tarea con su candado (`hasta`) y cuándo corrió por última vez. Así, aunque haya varios procesos,
         # una ronda corre a la vez y no se repite antes de tiempo.
         cursor.execute("""
@@ -543,6 +551,29 @@ def consumir_jti(jti: Any, vence: Any) -> bool:
         cursor = conn.execute("INSERT OR IGNORE INTO asistente_jti (jti, vence) VALUES (?, ?)", (jti, vence))
         conn.commit()
         return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def revocar_sesion(jti: Any, vence: Any) -> None:
+    """Anota que la sesión con este identificador se cerró: su token ya no sirve. Las filas vencidas se limpian solas."""
+    if not isinstance(jti, str) or not 8 <= len(jti) <= 64 or not isinstance(vence, int):
+        return
+    conn = get_master_conn()
+    try:
+        conn.execute("DELETE FROM sesiones_revocadas WHERE vence < ?", (int(time.time()) - 60,))
+        conn.execute("INSERT OR IGNORE INTO sesiones_revocadas (jti, vence) VALUES (?, ?)", (jti, vence))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def sesion_revocada(jti: Any) -> bool:
+    if not isinstance(jti, str):
+        return False
+    conn = get_master_conn()
+    try:
+        return conn.execute("SELECT 1 FROM sesiones_revocadas WHERE jti = ?", (jti,)).fetchone() is not None
     finally:
         conn.close()
 

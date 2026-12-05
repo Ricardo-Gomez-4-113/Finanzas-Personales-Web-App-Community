@@ -1660,6 +1660,13 @@
 :root .btn-danger-solid:disabled { opacity: 0.45; cursor: not-allowed; }
 /* El botón destructivo en contorno también se ve apagado mientras no se cumple lo que pide (p. ej. escribir el nombre de usuario), y sin efecto al pasar el ratón */
 :root .btn-danger-outline { min-height: 44px; }
+@media (max-width: 768px) {
+    /* Objetivos táctiles de al menos 44 px: la × de cerrar un modal medía 14x36 y los botones de pie 38 */
+    :root .btn-modal-close { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    :root .btn-primary, :root .btn-secondary { min-height: 44px; }
+    :root #btn-mobile-sidebar, :root #btn-toggle-privacidad, :root #btn-notificaciones { min-height: 44px; }   /* de alto 44; el ancho se queda para que el título de la barra quepa a 360 px */
+    :root .subtab-btn, :root .btn-eliminar-apartado, :root .calc-chip, :root #btn-sync-precios { min-height: 44px; }
+}
 :root .btn-danger-outline:disabled, :root .btn-danger-outline:disabled:hover { opacity: 0.45; cursor: not-allowed; background: transparent; color: var(--danger-text); border-color: var(--danger-color); }
 /* Botones normales deshabilitados (p. ej. mientras se guarda): se ven apagados, sin cursor de acción */
 :root .btn-primary:disabled, :root .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
@@ -2212,7 +2219,8 @@
         padding: 14px 12px;
         border-bottom: 1px solid var(--table-border);
     }
-    :root #tabla-inversiones td { display: block; padding: 0; border: 0; white-space: normal; font-size: var(--fs-sm); min-width: 0; }
+    :root #tabla-inversiones td:first-child { position: static; background-color: transparent; border-right: 0; box-shadow: none; }   /* en tarjetas la primera celda ya no es la columna fija del ticker */
+:root #tabla-inversiones td { display: block; padding: 0; border: 0; white-space: normal; font-size: var(--fs-sm); min-width: 0; }
     :root #tabla-inversiones td:nth-child(1) { grid-column: 1; grid-row: 1; font-size: var(--fs-base); }
     :root #tabla-inversiones td:nth-child(2) { grid-column: 1; grid-row: 2; }
     :root #tabla-inversiones td:nth-child(6) { grid-column: 2; grid-row: 1 / span 2; text-align: right; font-size: var(--fs-base); }

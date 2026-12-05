@@ -358,7 +358,7 @@ def test_confirmar_con_el_boton_ejecuta_una_vez_y_quita_los_botones(client):
     antes = len(_movs(client, h))
     bot.procesar(_msg(6101, "gasté 230 en el súper"))
     texto, resumen, botones = tg.a(6101)[0][1], tg.a(6101)[1][1], tg.a(6101)[1][2]
-    assert texto == "Quedó pendiente de confirmación." and resumen == "Confirma esta operación:\nGasto de $230.00 MXN en «Comida», el 2026-11-09: «Súper»"
+    assert texto == "Quedó pendiente de confirmación." and resumen == "Confirma esta operación:\nGasto de $230.00 MXN en «Comida», el 9 de noviembre de 2026: «Súper»"
     assert [b[0] for b in botones[0]] == ["Confirmar", "Cancelar"] and all(re.fullmatch(r"[cx]:[A-Za-z0-9_-]{6,24}", b[1]) for b in botones[0])
     assert len(_movs(client, h)) == antes, "proponer no registra nada"
     confirmar = botones[0][0][1]

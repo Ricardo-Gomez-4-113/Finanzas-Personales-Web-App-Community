@@ -140,7 +140,9 @@ function botonMeta(t) {
     if (t.tipo !== 'gasto') return hueco;
     const icono = '<svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>';
     if (t.apartado_id) {
-        return `<button type="button" class="btn-accion btn-a-meta" data-on-click="${escapeHTML(JSON.stringify([["devolverAGasto", t.id]]))}" title="Devolver a gasto (sacarlo de la meta)" aria-label="Devolver a gasto">${icono}</button>`;
+        // Una flecha de regreso: dos acciones opuestas no pueden llevar el mismo icono (en el celular no hay `title` para distinguirlas)
+        const regreso = '<svg class="action-svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M13 8l-4 4 4 4"/><path d="M9 12h7"/></svg>';
+        return `<button type="button" class="btn-accion btn-a-meta" data-on-click="${escapeHTML(JSON.stringify([["devolverAGasto", t.id]]))}" title="Devolver a gasto (sacarlo de la meta)" aria-label="Devolver a gasto">${regreso}</button>`;
     }
     if (/\(\d+\/\d+\)$/.test(t.descripcion || '')) return hueco;   // una cuota de compra a meses no aporta a una meta
     if (t.rubro === 'metas') return hueco;   // el ahorro de una meta que ya se borró: su dinero volvió al efectivo, no puede pasar a otra

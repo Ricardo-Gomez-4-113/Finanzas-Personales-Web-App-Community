@@ -1029,6 +1029,8 @@ tbody tr:hover {
 
 /* Los avisos suben por encima de la burbuja para no taparse con ella */
 .con-asistente .toast-root { bottom: 88px; }
+/* La burbuja (56 px + margen) flota sobre el final de cada pestaña: el contenido le deja su lugar */
+:root body.con-asistente .app-main-content { padding-bottom: 104px; }
 
 @media (max-width: 768px) {
     .asistente-web { right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); }

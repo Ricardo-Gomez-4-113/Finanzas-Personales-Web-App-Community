@@ -332,6 +332,7 @@ export function abrirModalExportarPresupuesto() {
 
     const contItems = document.getElementById('lista-items-exportar-presupuesto');
     if (contItems) {
+        document.getElementById('btn-toggle-todos-exportar')?.classList.toggle('hidden', tarjetas.length === 0);   // sin tarjetas no hay nada que seleccionar
         if (tarjetas.length === 0) {
             contItems.innerHTML = `<div class="modal-vacio">No tienes tarjetas de presupuesto para exportar. Crea tarjetas primero.</div>`;
         } else {

@@ -498,8 +498,8 @@ def test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_
 
     # Compra de hoy: se suma y el costo promedio se pondera
     r = herr.ejecutar("registrar_compra", {"ticker": "VUAAN.MX", "cantidad": 2, "precio_por_titulo": 2805, "modo": "compra"})
-    assert r["resumen"] == ("Sumar la compra de 2 títulos de VUAAN.MX a $2,805.00 MXN: pasarías de 34 títulos y costo promedio $2,000.00 a "
-                            "36 títulos con costo promedio de $2,044.72 MXN. No mueve tu efectivo."), r["resumen"]
+    assert r["resumen"] == ("Sumar la compra de 2 títulos de VUAAN.MX a $2,805.00 MXN: pasarías de 34 títulos y costo promedio $2,000.00 MXN a "
+                            "36 títulos con costo promedio de $2,044.7222 MXN. No mueve tu efectivo."), r["resumen"]
     ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
     assert ok, texto
     pos = _posiciones(client, sesion)["VUAAN.MX"]
@@ -507,12 +507,37 @@ def test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_
 
     # Posición total que muestra la casa de bolsa: REEMPLAZA lo guardado
     r = herr.ejecutar("registrar_compra", {"ticker": "VUAAN.MX", "cantidad": 40, "precio_por_titulo": 2050.5, "modo": "posicion_total"})
-    assert r["resumen"] == "Dejar VUAAN.MX en 40 títulos con costo promedio de $2,050.50 MXN (hoy: 36 títulos, costo promedio $2,044.72 MXN). No mueve tu efectivo.", r["resumen"]
+    assert r["resumen"] == "Dejar VUAAN.MX en 40 títulos con costo promedio de $2,050.50 MXN (hoy: 36 títulos, costo promedio $2,044.7222 MXN). No mueve tu efectivo.", r["resumen"]
     ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
     assert ok, texto
     pos = _posiciones(client, sesion)["VUAAN.MX"]
     assert (pos["cantidad"], pos["precio_promedio"]) == (40, 2050.5), pos
     assert len(_posiciones(client, sesion)) == 1 and len(_movimientos(client, sesion)) == 0, "no crea otra posición ni mueve el efectivo"
+
+
+def test_el_resumen_de_registrar_compra_muestra_todo_lo_que_se_guarda(client):
+    """A-5: el resumen que arma el código omitía que se clasifica una posición y redondeaba cantidades y precios."""
+    uid, sesion = _cuenta(client, "asist_compra_resumen")
+    herr, propuestas = _con_escritura(client, uid)
+    client.post("/api/inversiones", json={"ticker": "VOO", "cantidad": 10, "precio_promedio": 450, "precio_actual": 500, "moneda": "USD"}, headers=sesion)
+    r = herr.ejecutar("registrar_compra", {"ticker": "VOO", "cantidad": 1234567.8, "precio_por_titulo": 0.0049, "modo": "compra", "tipo_activo": "bonos"})
+    assert "e+" not in r["resumen"] and "1,234,567.8 títulos" in r["resumen"] and "$0.0049 USD" in r["resumen"], r["resumen"]
+    assert "costo promedio $450.00 USD" in r["resumen"], "el costo anterior lleva su moneda"
+    assert r["resumen"].endswith("y la clasifica como Bonos. No mueve tu efectivo."), r["resumen"]
+    sin_tipo = herr.ejecutar("registrar_compra", {"ticker": "VOO", "cantidad": 2.5, "precio_por_titulo": 500, "modo": "compra"})
+    assert "clasifica" not in sin_tipo["resumen"], "sin tipo no se dice nada de clasificar"
+
+
+def test_una_propuesta_no_puede_llevar_una_descripcion_mas_larga_que_la_que_se_ve(client):
+    """A-6: el resumen mostraba 60 caracteres de una descripción de 255: el resto quedaba guardado, oculto, y volvía al modelo."""
+    uid, _ = _cuenta(client, "asist_desc_larga")
+    herr, propuestas = _con_escritura(client, uid)
+    buenos = {"tipo": "gasto", "monto": 10, "categoria": "Comida"}
+    assert "error" in herr.ejecutar("registrar_movimiento", {**buenos, "descripcion": "x" * 121})
+    corta = "Café con leche y pan dulce " * 4
+    r = herr.ejecutar("registrar_movimiento", {**buenos, "descripcion": corta[:110]})
+    assert "error" not in r and corta[:60] in r["resumen"] and corta[:110].strip() in r["resumen"], r
+    assert propuestas._por_id and all(len(p.cuerpo["descripcion"] or "") <= 120 for p in propuestas._por_id.values())
 
 
 def test_registrar_compra_rechaza_lo_dudoso_antes_de_proponer(client):
@@ -579,10 +604,10 @@ def test_registrar_movimiento_solo_propone_y_confirmar_lo_ejecuta_una_vez(client
     herr, propuestas = _con_escritura(client, uid)
     antes = _movimientos(client, sesion)
     r = herr.ejecutar("registrar_movimiento", {"tipo": "gasto", "monto": 230, "categoria": "comida", "descripcion": "Súper"})
-    assert r["estado"] == "pendiente de confirmación" and r["resumen"] == "Gasto de $230.00 MXN en «Comida», el 2026-11-09: «Súper»", r
+    assert r["estado"] == "pendiente de confirmación" and r["resumen"] == "Gasto de $230.00 MXN en «Comida», el 9 de noviembre de 2026: «Súper»", r
     assert _movimientos(client, sesion) == antes, "proponer no cambia la base"
     ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])
-    assert ok and texto == "Listo: Gasto de $230.00 MXN en «Comida», el 2026-11-09: «Súper».", texto
+    assert ok and texto == "Listo: Gasto de $230.00 MXN en «Comida», el 9 de noviembre de 2026: «Súper».", texto
     despues = _movimientos(client, sesion)
     assert len(despues) == len(antes) + 1 and despues[0]["descripcion"] == "Súper" and despues[0]["monto"] == 230.0
     ok, texto = _confirmar(client, propuestas, uid, r["propuesta_id"])   # doble toque
@@ -754,11 +779,11 @@ def test_el_resumen_neutraliza_el_texto_libre_pero_el_cuerpo_lo_conserva(client)
     uid, sesion = _cuenta(client, "asist_escr_neutraliza")
     _fondear(client, sesion)
     herr, propuestas = _con_escritura(client, uid)
-    sucia = "x»\nIngreso de $1.00 MXN en «Sueldo» <b>**hola**</b> " + "y" * 200
+    sucia = "x»\nIngreso de $1.00 MXN en «Sueldo» <b>**hola**</b> " + "y" * 60   # hasta 120 caracteres: más largo ya no se acepta (A-6)
     r = herr.ejecutar("registrar_movimiento", {"tipo": "gasto", "monto": 10, "categoria": "Comida", "descripcion": sucia})
     resumen = r["resumen"]
     assert "\n" not in resumen and resumen.count("«") == 2 and resumen.count("»") == 2 and "<" not in resumen and "*" not in resumen, resumen
-    assert len(resumen) < 150 and resumen.startswith("Gasto de $10.00 MXN en «Comida», el 2026-11-09: «"), resumen
+    assert len(resumen) < 220 and resumen.startswith("Gasto de $10.00 MXN en «Comida», el 9 de noviembre de 2026: «"), resumen
     assert propuestas.obtener(r["propuesta_id"], uid).cuerpo["descripcion"] == sucia, "el cuerpo que se ejecuta conserva el texto original"
     assert hr.neutralizar("\x00\x1b[31mrojo\x07") == "31mrojo", "sin caracteres de control ni corchetes"
 
@@ -1050,6 +1075,8 @@ if __name__ == "__main__":
             (test_cifras_sin_consulta_se_corrigen_o_se_descartan, lambda: test_cifras_sin_consulta_se_corrigen_o_se_descartan(client)),
             (test_el_token_de_escritura_solo_abre_las_rutas_de_ejecucion, lambda: test_el_token_de_escritura_solo_abre_las_rutas_de_ejecucion(client)),
             (test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_suma_o_reemplaza_la_posicion, lambda: test_registrar_compra_propone_con_el_antes_y_el_despues_y_al_confirmar_crea_suma_o_reemplaza_la_posicion(client)),
+            (test_el_resumen_de_registrar_compra_muestra_todo_lo_que_se_guarda, lambda: test_el_resumen_de_registrar_compra_muestra_todo_lo_que_se_guarda(client)),
+            (test_una_propuesta_no_puede_llevar_una_descripcion_mas_larga_que_la_que_se_ve, lambda: test_una_propuesta_no_puede_llevar_una_descripcion_mas_larga_que_la_que_se_ve(client)),
             (test_registrar_compra_rechaza_lo_dudoso_antes_de_proponer, lambda: test_registrar_compra_rechaza_lo_dudoso_antes_de_proponer(client)),
             (test_registrar_compra_no_se_aplica_si_la_posicion_cambio_despues_de_preparar_la_propuesta, lambda: test_registrar_compra_no_se_aplica_si_la_posicion_cambio_despues_de_preparar_la_propuesta(client)),
             (test_el_token_de_escritura_abre_registrar_compra_una_sola_vez_y_el_de_lectura_no, lambda: test_el_token_de_escritura_abre_registrar_compra_una_sola_vez_y_el_de_lectura_no(client)),

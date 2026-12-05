@@ -532,6 +532,52 @@ def test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo():
     assert r.status_code in (401, 403), "un DELETE pequeño sigue llegando a la autenticación"
 
 
+def test_la_clave_jwt_de_ejemplo_del_repositorio_no_arranca_un_servidor_normal():
+    """W-9: la clave de .env.test es pública (está en el repositorio): solo vale con FINANZAS_MODO_PRUEBA=1."""
+    import subprocess
+    publica = "dev-solo-para-pruebas-locales-no-usar-en-produccion-0123456789"
+    base = {**os.environ, "JWT_SECRET_KEY": publica}
+    base.pop("FINANZAS_MODO_PRUEBA", None)
+    sin_modo = subprocess.run([sys.executable, "-c", "import security"], cwd=RAIZ, env=base, capture_output=True, text=True)
+    assert sin_modo.returncode != 0 and "JWT_SECRET_KEY" in sin_modo.stderr, sin_modo.stderr[-300:]
+    con_modo = subprocess.run([sys.executable, "-c", "import security"], cwd=RAIZ, env={**base, "FINANZAS_MODO_PRUEBA": "1"}, capture_output=True, text=True)
+    assert con_modo.returncode == 0, con_modo.stderr[-300:]
+
+
+def test_cerrar_sesion_revoca_ese_token_y_no_las_otras_sesiones():
+    """W-7: cerrar sesión solo borraba el token del navegador; uno copiado seguía valiendo hasta 8 horas."""
+    _vaciar_contadores()
+    _crear_usuario("seg_logout")
+    cliente = TestClient(app)
+    token_a = cliente.post("/auth/login", json={"username": "seg_logout", "password": PASS}).json()["access_token"]
+    token_b = cliente.post("/auth/login", json={"username": "seg_logout", "password": PASS}).json()["access_token"]
+    a, b = {"Authorization": f"Bearer {token_a}"}, {"Authorization": f"Bearer {token_b}"}
+    assert cliente.get("/auth/me", headers=a).status_code == 200 and cliente.get("/auth/me", headers=b).status_code == 200
+    assert cliente.post("/auth/logout", headers=a).status_code == 200
+    assert cliente.get("/auth/me", headers=a).status_code == 401, "el token de la sesión cerrada ya no sirve"
+    assert cliente.get("/auth/me", headers=b).status_code == 200, "las otras sesiones de la cuenta siguen abiertas"
+    assert cliente.post("/auth/logout").status_code == 401, "sin sesión no hay nada que cerrar"
+    _vaciar_contadores()
+
+
+def test_recuperar_la_clave_por_correo_levanta_el_bloqueo_que_otros_le_pusieron_a_la_cuenta():
+    """W-6: 40 fallos ajenos dejaban a la dueña fuera desde un lugar nuevo; recuperar su clave con el código del correo debe devolverle la entrada."""
+    _crear_usuario("seg_dueña_bloqueada")
+    _vaciar_contadores()
+    atacante = TestClient(app, client=("127.0.0.1", 50070))
+    for i in range(security._MAX_FALLOS_CUENTA):
+        atacante.post("/auth/login", json={"username": "seg_dueña_bloqueada", "password": "incorrecta1"}, headers={"CF-Connecting-IP": f"203.0.113.{i % 250 + 1}"})
+    assert security.cuenta_con_demasiados_fallos("seg_dueña_bloqueada")
+    codigo = master_db.create_password_reset_code(_id_de("seg_dueña_bloqueada"))
+    nuevo = "Recuperada#Clave991"
+    r = atacante.post("/auth/reset-password", json={"identifier": "seg_dueña_bloqueada", "code": codigo, "new_password": nuevo}, headers={"CF-Connecting-IP": "198.51.100.230"})
+    assert r.status_code == 200, r.text
+    assert not security.cuenta_con_demasiados_fallos("seg_dueña_bloqueada")
+    entra = atacante.post("/auth/login", json={"username": "seg_dueña_bloqueada", "password": nuevo}, headers={"CF-Connecting-IP": "198.51.100.231"})
+    assert entra.status_code == 200, entra.text
+    _vaciar_contadores()
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -555,6 +601,9 @@ if __name__ == "__main__":
         (test_la_huella_de_una_ip_no_la_revela_y_las_ipv6_de_una_misma_red_comparten_huella, test_la_huella_de_una_ip_no_la_revela_y_las_ipv6_de_una_misma_red_comparten_huella),
         (test_la_recuperacion_no_manda_mas_de_10_codigos_al_dia_a_una_cuenta_ni_deja_a_una_ip_pedirlos_para_muchas, test_la_recuperacion_no_manda_mas_de_10_codigos_al_dia_a_una_cuenta_ni_deja_a_una_ip_pedirlos_para_muchas),
         (test_las_ipv6_de_una_misma_red_comparten_el_tope_y_las_de_otra_red_no, test_las_ipv6_de_una_misma_red_comparten_el_tope_y_las_de_otra_red_no),
+        (test_la_clave_jwt_de_ejemplo_del_repositorio_no_arranca_un_servidor_normal, test_la_clave_jwt_de_ejemplo_del_repositorio_no_arranca_un_servidor_normal),
+        (test_cerrar_sesion_revoca_ese_token_y_no_las_otras_sesiones, test_cerrar_sesion_revoca_ese_token_y_no_las_otras_sesiones),
+        (test_recuperar_la_clave_por_correo_levanta_el_bloqueo_que_otros_le_pusieron_a_la_cuenta, test_recuperar_la_clave_por_correo_levanta_el_bloqueo_que_otros_le_pusieron_a_la_cuenta),
         (test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas, test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas),
         (test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo, test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo),
     ]

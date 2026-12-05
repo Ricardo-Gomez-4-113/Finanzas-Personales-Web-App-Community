@@ -74,7 +74,7 @@ DECLARACIONES_ESCRITURA = [
          "tipo": {"type": "string", "enum": ["gasto", "ingreso"]},
          "monto": {"type": "number", "description": "Monto en pesos mexicanos, mayor que cero."},
          "categoria": {"type": "string", "description": "Nombre exacto de una categoría que existe."},
-         "descripcion": {"type": "string", "description": "Concepto breve (hasta 255 caracteres)."},
+         "descripcion": {"type": "string", "description": "Concepto breve (hasta 120 caracteres)."},
          "fecha": {"type": "string", "description": "AAAA-MM-DD. Si no se dice, hoy."}}}},
     {"nombre": "mover_a_meta",
      "descripcion": "Prepara un depósito o un retiro en una meta o apartado. NO lo hace: queda como propuesta que la persona debe confirmar.",
@@ -104,7 +104,16 @@ DECLARACIONES_ESCRITURA = [
          "fijo": {"type": "string", "description": "Descripción del fijo, como aparece en `fijos_proximos`."}}}},
 ]
 
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+
+
+def fecha_legible(dia):
+    """«9 de noviembre de 2026», como se lee en el resto de la app (la tarjeta de confirmación es donde más importa leer bien la fecha)."""
+    return f"{dia.day} de {MESES[dia.month - 1]} de {dia.year}"
+
+
 MAX_TEXTO_RESUMEN = 60
+MAX_DESCRIPCION_PROPUESTA = 120   # lo que una propuesta puede llevar de descripción; el resumen la muestra completa (hasta ese largo)
 
 
 def neutralizar(texto, maximo=MAX_TEXTO_RESUMEN):
@@ -367,8 +376,9 @@ class Herramientas:
         from routers.movimientos import Transaccion
         if tipo not in ("gasto", "ingreso"):
             raise _ArgumentoInvalido("tipo debe ser «gasto» o «ingreso».")
-        if descripcion is not None and (not isinstance(descripcion, str) or len(descripcion) > 255):
-            raise _ArgumentoInvalido("descripcion debe ser una cadena de hasta 255 caracteres.")
+        if descripcion is not None and (not isinstance(descripcion, str) or len(descripcion) > MAX_DESCRIPCION_PROPUESTA):
+            # Lo que se confirma es lo que se ve: una descripción más larga que el resumen podía esconder texto dirigido al modelo, que luego volvía a leer
+            raise _ArgumentoInvalido(f"descripcion debe ser una cadena de hasta {MAX_DESCRIPCION_PROPUESTA} caracteres.")
         dia = self._fecha(fecha, "fecha") or self._hoy()
         categorias = [c for c in self._api("/api/categorias") if c["tipo"] == tipo]
         cat = self._por_nombre(categorias, "nombre", categoria, f"la categoría de {tipo}s")
@@ -378,7 +388,7 @@ class Herramientas:
         except ValidationError as error:
             raise _ArgumentoInvalido("El movimiento no es válido: " + "; ".join(str(e["msg"]) for e in error.errors()))
         resumen = (f"{'Gasto' if tipo == 'gasto' else 'Ingreso'} de ${cuerpo['monto']:,.2f} MXN en «{neutralizar(cat['nombre'])}», "
-                   f"el {dia.isoformat()}" + (f": «{neutralizar(descripcion)}»" if descripcion and neutralizar(descripcion) else ""))
+                   f"el {fecha_legible(dia)}" + (f": «{neutralizar(descripcion, MAX_DESCRIPCION_PROPUESTA)}»" if descripcion and neutralizar(descripcion, MAX_DESCRIPCION_PROPUESTA) else ""))
         return self._proponer("registrar_movimiento", "POST", "/api/transacciones", cuerpo, resumen)
 
     def _mover_a_meta(self, meta, accion, monto):
@@ -443,16 +453,21 @@ class Herramientas:
         except ValidationError as error:
             raise _ArgumentoInvalido("El registro no es válido: " + "; ".join(str(e["msg"]) for e in error.errors()))
         nombre = neutralizar(simbolo)
-        precio = f"${float(precio_por_titulo):,.2f} {moneda_posicion}"
-        cambio = f"{despues['cantidad']:g} títulos con costo promedio de ${despues['precio_promedio']:,.2f} {moneda_posicion}"
+        # Todo lo que se va a guardar se ve completo: títulos con hasta 6 decimales (sin notación científica), precios con los decimales que se guardan y la moneda siempre
+        titulos = lambda x: (f"{float(x):,.6f}".rstrip("0").rstrip(".")) or "0"
+        dinero = lambda x: (lambda s: s if len(s.split(".")[1]) >= 2 else s + "0" * (2 - len(s.split(".")[1])))(f"{float(x):,.4f}".rstrip("0") if "." in f"{float(x):,.4f}" else f"{float(x):,.2f}")
+        precio = f"${dinero(precio_por_titulo)} {moneda_posicion}"
+        cambio = f"{titulos(despues['cantidad'])} títulos con costo promedio de ${dinero(despues['precio_promedio'])} {moneda_posicion}"
         if actual is None:
             etiqueta = TIPOS_ACTIVO.get(cuerpo.get("tipo_activo"), "sin clasificar")
             resumen = f"Agregar {nombre} como posición nueva ({etiqueta}): {cambio}"
         elif modo == "compra":
-            resumen = (f"Sumar la compra de {float(cantidad):g} títulos de {nombre} a {precio}: pasarías de {antes_cantidad:g} títulos y costo promedio "
-                       f"${antes_promedio:,.2f} a {cambio}")
+            resumen = (f"Sumar la compra de {titulos(cantidad)} títulos de {nombre} a {precio}: pasarías de {titulos(antes_cantidad)} títulos y costo promedio "
+                       f"${dinero(antes_promedio)} {moneda_posicion} a {cambio}")
         else:
-            resumen = f"Dejar {nombre} en {cambio} (hoy: {antes_cantidad:g} títulos, costo promedio ${antes_promedio:,.2f} {moneda_posicion})"
+            resumen = f"Dejar {nombre} en {cambio} (hoy: {titulos(antes_cantidad)} títulos, costo promedio ${dinero(antes_promedio)} {moneda_posicion})"
+        if actual is not None and cuerpo.get("tipo_activo"):
+            resumen += f", y la clasifica como {TIPOS_ACTIVO[cuerpo['tipo_activo']]}"   # la ruta guarda el tipo de una posición que estaba sin clasificar: se dice
         return self._proponer("registrar_compra", "POST", "/api/inversiones/registrar-compra", cuerpo, resumen + ". No mueve tu efectivo.")
 
     def _saltar_fijo(self, fijo):

@@ -1121,6 +1121,22 @@ def test_el_balance_del_excel_y_del_resumen_no_cuenta_lo_fechado_en_el_futuro(cl
     assert celdas["Balance en Efectivo Disponible"] == 1000.0, celdas["Balance en Efectivo Disponible"]
 
 
+def test_el_valor_del_portafolio_del_excel_coincide_al_centavo_con_inversiones_y_el_resumen(client):
+    """B-5: el Excel redondeaba al final y las pantallas al principio: con tasas y decimales «feos» diferían por centavos."""
+    import io
+    import openpyxl
+    import export_service
+    _crear_usuario("ruta_excel_centavos")
+    h = _login(client, "ruta_excel_centavos")
+    for ticker, cant, precio, moneda in (("AAA", 3.3333, 17.17, "USD"), ("BBB", 7.7777, 123.457, "MXN"), ("CCC", 11.1111, 9.99, "EUR"), ("DDD", 0.5555, 4321.987, "USD")):
+        assert client.post("/api/inversiones", json={"ticker": ticker, "cantidad": cant, "precio_promedio": precio, "precio_actual": precio, "moneda": moneda}, headers=h).status_code == 201
+    with _parchar(export_service, cotizar_varios=lambda ts: {t: (None, "MXN") for t in ts}):   # sin mercado: se usan los precios guardados y las mismas tasas que ve la API
+        libro = openpyxl.load_workbook(io.BytesIO(client.get("/api/exportar-excel?moneda_base=MXN", headers=h).content))
+    celdas = {f[0]: f[1] for f in libro["Resumen General"].iter_rows(min_row=6, max_row=20, max_col=2, values_only=True) if f[0]}
+    posiciones = client.get("/api/inversiones?moneda_base=MXN", headers=h).json()
+    assert abs(celdas["Valor de Mercado del Portafolio"] - posiciones["resumen"]["total_valor_actual"]) < 0.005, (celdas["Valor de Mercado del Portafolio"], posiciones["resumen"]["total_valor_actual"])
+
+
 def test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client):
     """Hallazgo de la auditoría: una descripción, un nombre de meta o un ticker que empieza con = + - @ no puede abrirse
     como fórmula en Excel."""
@@ -1246,6 +1262,7 @@ if __name__ == "__main__":
             (test_moneda_base_eur_convierte_gastos_y_excel, lambda: test_moneda_base_eur_convierte_gastos_y_excel(client)),
             (test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur, lambda: test_excel_en_euros_con_fijos_y_cuentas_no_falla_y_el_archivo_se_llama_eur(client)),
             (test_el_balance_del_excel_y_del_resumen_no_cuenta_lo_fechado_en_el_futuro, lambda: test_el_balance_del_excel_y_del_resumen_no_cuenta_lo_fechado_en_el_futuro(client)),
+            (test_el_valor_del_portafolio_del_excel_coincide_al_centavo_con_inversiones_y_el_resumen, lambda: test_el_valor_del_portafolio_del_excel_coincide_al_centavo_con_inversiones_y_el_resumen(client)),
             (test_excel_guarda_como_texto_lo_que_escribe_el_usuario, lambda: test_excel_guarda_como_texto_lo_que_escribe_el_usuario(client)),
             (test_ingreso_fijo_que_sostiene_gastos_no_se_borra, lambda: test_ingreso_fijo_que_sostiene_gastos_no_se_borra(client)),
             (test_la_regla_de_contrasena_es_la_misma_en_todas_las_puertas, lambda: test_la_regla_de_contrasena_es_la_misma_en_todas_las_puertas(client)),
