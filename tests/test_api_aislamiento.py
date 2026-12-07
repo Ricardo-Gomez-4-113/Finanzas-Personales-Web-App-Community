@@ -175,7 +175,28 @@ def test_restore_rechaza_archivos_malos_sin_tocar_datos(client, ub, hb):
     with open(sin_esquema, "rb") as f:
         sin_esquema = f.read()
 
+    # Un SQLite válido pero SIN tablas (las migraciones lo rellenarían con el esquema vacío y borrarían los datos) y un respaldo con una tabla ajena al esquema
+    sin_tablas = os.path.join(TMP, "sin_tablas.db")
+    con = sqlite3.connect(sin_tablas)
+    con.execute("CREATE TABLE x (a)")
+    con.execute("DROP TABLE x")   # queda un archivo SQLite con cabecera válida y cero tablas, a versión de esquema 0
+    con.commit()
+    con.close()
+    with open(sin_tablas, "rb") as f:
+        sin_tablas = f.read()
+    con_ajena = os.path.join(TMP, "con_ajena.db")
+    with open(con_ajena, "wb") as f:
+        f.write(respaldo)
+    con = sqlite3.connect(con_ajena)
+    con.execute("CREATE TABLE tabla_ajena (a)")
+    con.commit()
+    con.close()
+    with open(con_ajena, "rb") as f:
+        con_ajena = f.read()
+
     malos = {
+        "SQLite válido sin ninguna tabla": ("respaldo.db", sin_tablas),
+        "respaldo con una tabla ajena al esquema": ("respaldo.db", con_ajena),
         "extension .txt": ("respaldo.txt", respaldo),
         "extension doble": ("respaldo.db.php", respaldo),
         "vacio": ("respaldo.db", b""),

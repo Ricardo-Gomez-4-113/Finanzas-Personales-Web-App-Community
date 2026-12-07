@@ -578,6 +578,208 @@ def test_recuperar_la_clave_por_correo_levanta_el_bloqueo_que_otros_le_pusieron_
     _vaciar_contadores()
 
 
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+# Guardas de seguridad que ninguna prueba vigilaba (auditoría de diciembre, informe de huecos de pruebas): cada una nombra el cambio que ahora detectan
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+def _cab(usuario, clave=PASS):
+    token = TestClient(app).post("/auth/login", json={"username": usuario, "password": clave}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_un_usuario_normal_recibe_403_en_cada_ruta_de_administracion():
+    """Si una ruta /admin cambiara `verify_admin` por `verify_token`, cualquier usuario podría suspender, editar o borrar cuentas."""
+    _vaciar_contadores()
+    _crear_usuario("seg_normal_admin")
+    h = _cab("seg_normal_admin")
+    cliente = TestClient(app)
+    revisadas = 0
+
+    def todas(rutas, prefijo=""):
+        """Las rutas reales, también las de routers incluidos (esta versión de FastAPI los envuelve y no los expone en `app.routes`)."""
+        for r in rutas:
+            interno = getattr(r, "original_router", None)
+            if interno is not None:
+                yield from todas(interno.routes, prefijo + (getattr(getattr(r, "include_context", None), "prefix", "") or ""))
+            elif getattr(r, "methods", None):
+                yield prefijo + r.path, r
+    for path, ruta in todas(app.routes):
+        if not path.startswith("/admin"):
+            continue
+        for metodo in sorted(ruta.methods - {"HEAD", "OPTIONS"}):
+            url = path.replace("{user_id}", "999999").replace("{id}", "999999")   # un id que no existe: un 403 solo puede venir de la guarda de administrador
+            r = cliente.request(metodo, url, json={"current_password": PASS, "role": "admin", "estado": "suspended", "username": "x", "password": PASS}, headers=h)
+            assert r.status_code == 403, f"{metodo} {path} respondió {r.status_code} a un usuario normal"
+            revisadas += 1
+    assert revisadas >= 5, f"solo se revisaron {revisadas} rutas de administración"
+    _vaciar_contadores()
+
+
+def test_el_perfil_ignora_el_rol_y_nadie_se_asciende_a_administrador():
+    _vaciar_contadores()
+    _crear_usuario("seg_autoascenso")
+    h = _cab("seg_autoascenso")
+    cliente = TestClient(app)
+    r = cliente.patch("/auth/profile", json={"role": "admin", "current_password": PASS, "email": "seg_autoascenso2@test.local"}, headers=h)
+    assert r.status_code in (200, 422), r.text
+    assert cliente.get("/auth/me", headers=h).json()["user"]["role"] == "user", "el rol no cambia por el perfil"
+    assert cliente.get("/admin/users", headers=h).status_code == 403
+    _vaciar_contadores()
+
+
+def test_un_codigo_de_recuperacion_sirve_una_sola_vez_y_uno_vencido_no_sirve():
+    _vaciar_contadores()
+    _crear_usuario("seg_codigo_unico")
+    cliente = TestClient(app)
+    codigo = master_db.create_password_reset_code(_id_de("seg_codigo_unico"))
+    r = cliente.post("/auth/reset-password", json={"identifier": "seg_codigo_unico", "code": codigo, "new_password": "Primera#Clave771"}, headers={"CF-Connecting-IP": "198.51.100.61"})
+    assert r.status_code == 200, r.text
+    r = cliente.post("/auth/reset-password", json={"identifier": "seg_codigo_unico", "code": codigo, "new_password": "Segunda#Clave772"}, headers={"CF-Connecting-IP": "198.51.100.62"})
+    assert r.status_code == 400, "el mismo código no se canjea dos veces"
+    assert cliente.post("/auth/login", json={"username": "seg_codigo_unico", "password": "Primera#Clave771"}, headers={"CF-Connecting-IP": "198.51.100.63"}).status_code == 200
+    # Vencido
+    _crear_usuario("seg_codigo_vencido")
+    codigo2 = master_db.create_password_reset_code(_id_de("seg_codigo_vencido"))
+    conn = master_db.get_master_conn()
+    conn.execute("UPDATE password_resets SET expires_at = '2000-01-01 00:00:00' WHERE user_id = ?", (_id_de("seg_codigo_vencido"),))
+    conn.commit()
+    conn.close()
+    r = cliente.post("/auth/reset-password", json={"identifier": "seg_codigo_vencido", "code": codigo2, "new_password": "Tercera#Clave773"}, headers={"CF-Connecting-IP": "198.51.100.64"})
+    assert r.status_code == 400, "un código vencido no sirve"
+    assert cliente.post("/auth/login", json={"username": "seg_codigo_vencido", "password": PASS}, headers={"CF-Connecting-IP": "198.51.100.65"}).status_code == 200, "la clave no cambió"
+    _vaciar_contadores()
+
+
+def test_cerrar_otra_sesion_no_revive_las_que_ya_se_cerraron():
+    """Si cada logout borrara TODAS las revocaciones (y no solo las vencidas), los tokens cerrados antes volverían a valer."""
+    _vaciar_contadores()
+    _crear_usuario("seg_no_revive")
+    cliente = TestClient(app)
+    tokens = [cliente.post("/auth/login", json={"username": "seg_no_revive", "password": PASS}).json()["access_token"] for _ in range(3)]
+    a, b, c = ({"Authorization": f"Bearer {t}"} for t in tokens)
+    assert cliente.post("/auth/logout", headers=a).status_code == 200
+    assert cliente.post("/auth/logout", headers=b).status_code == 200
+    assert cliente.get("/auth/me", headers=a).status_code == 401, "la primera sesión sigue cerrada"
+    assert cliente.get("/auth/me", headers=b).status_code == 401
+    assert cliente.get("/auth/me", headers=c).status_code == 200, "la tercera sigue abierta"
+    _vaciar_contadores()
+
+
+def test_la_sesion_vence_a_las_8_horas_y_un_token_vencido_no_entra():
+    import jwt as _jwt
+    from datetime import datetime, timedelta, timezone
+    _vaciar_contadores()
+    _crear_usuario("seg_vigencia")
+    token = TestClient(app).post("/auth/login", json={"username": "seg_vigencia", "password": PASS}).json()["access_token"]
+    claims = _jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
+    assert abs((claims["exp"] - claims["iat"]) - 8 * 3600) <= 5, claims["exp"] - claims["iat"]
+    vencido = security.create_access_token(security.claims_sesion(master_db.get_user_by_username("seg_vigencia")), expires_delta=timedelta(seconds=-5))
+    assert TestClient(app).get("/auth/me", headers={"Authorization": f"Bearer {vencido}"}).status_code == 401
+    _vaciar_contadores()
+
+
+def test_la_app_manda_cabeceras_de_seguridad_y_no_deja_guardar_la_api_en_cache():
+    _vaciar_contadores()
+    _crear_usuario("seg_cabeceras")
+    h = _cab("seg_cabeceras")
+    cliente = TestClient(app)
+    for ruta in ("/api/resumen", "/auth/me"):
+        r = cliente.get(ruta, headers=h)
+        assert "no-store" in r.headers.get("cache-control", ""), (ruta, r.headers.get("cache-control"))
+        assert r.headers.get("x-frame-options") == "SAMEORIGIN" and r.headers.get("x-content-type-options") == "nosniff", (ruta, dict(r.headers))
+        assert "frame-ancestors 'self'" in r.headers.get("content-security-policy", ""), ruta
+        assert r.headers.get("referrer-policy") and r.headers.get("permissions-policy"), ruta
+    pagina = cliente.get("/app")
+    assert "no-store" in pagina.headers.get("cache-control", "") and pagina.headers.get("x-frame-options") == "SAMEORIGIN"
+    _vaciar_contadores()
+
+
+def test_el_tope_de_cuerpo_tambien_vale_para_patch_sin_sesion():
+    grande = b'{"current_password": "' + b"x" * (300 * 1024) + b'"}'
+    cliente = TestClient(app)
+    for ruta in ("/auth/profile", "/admin/users/2"):
+        r = cliente.request("PATCH", ruta, content=grande, headers={"content-type": "application/json"})
+        assert r.status_code == 413, (ruta, r.status_code)
+
+
+def test_dos_cuentas_no_comparten_correo_ni_al_crear_ni_al_editar():
+    _vaciar_contadores()
+    master_db.create_user_entry("seg_correo_a", security.hash_password(PASS), email="seg_correo_compartido@test.local")
+    try:
+        master_db.create_user_entry("seg_correo_b", security.hash_password(PASS), email="SEG_Correo_Compartido@TEST.local")
+    except ValueError as error:
+        assert "ya está registrado" in str(error)
+    else:
+        raise AssertionError("se creó una segunda cuenta con el mismo correo")
+    _crear_usuario("seg_correo_c")
+    try:
+        master_db.update_user(_id_de("seg_correo_c"), email="seg_correo_compartido@test.local")
+    except ValueError as error:
+        assert "ya está registrado" in str(error)
+    else:
+        raise AssertionError("se editó una cuenta al correo de otra")
+    _vaciar_contadores()
+
+
+def test_la_api_interna_del_bot_no_existe_con_cabeceras_de_proxy_ni_con_un_secreto_corto():
+    """El secreto es la última barrera de /internal: no puede responder si la petición llegó por el túnel público ni con un secreto de 1 carácter."""
+    largo = "s" * 40
+    try:
+        os.environ["ASISTENTE_SECRETO_INTERNO"] = largo
+        cliente = TestClient(app, client=("172.21.0.2", 40100))
+        ok = cliente.post("/internal/asistente/desvincular", json={"chat_id": 991}, headers={"X-Asistente-Secreto": largo})
+        assert ok.status_code == 200, ok.text
+        for cabecera in ("CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Ray", "True-Client-IP"):
+            r = cliente.post("/internal/asistente/desvincular", json={"chat_id": 991}, headers={"X-Asistente-Secreto": largo, cabecera: "203.0.113.9"})
+            assert r.status_code == 404, f"{cabecera}: la API interna respondió {r.status_code}"
+        for corto in ("x", "s" * 31):
+            os.environ["ASISTENTE_SECRETO_INTERNO"] = corto
+            r = cliente.post("/internal/asistente/desvincular", json={"chat_id": 991}, headers={"X-Asistente-Secreto": corto})
+            assert r.status_code == 404, f"un secreto de {len(corto)} caracteres abrió la API interna"
+        os.environ["ASISTENTE_SECRETO_INTERNO"] = "s" * 32
+        assert cliente.post("/internal/asistente/desvincular", json={"chat_id": 991}, headers={"X-Asistente-Secreto": "s" * 32}).status_code == 200
+    finally:
+        os.environ.pop("ASISTENTE_SECRETO_INTERNO", None)
+        _vaciar_contadores()
+
+
+def test_al_llenarse_el_contador_se_expulsa_de_la_categoria_mas_llena_sin_tocar_las_protegidas():
+    _vaciar_contadores()
+    ahora = time.time()
+    d = security._intentos_fallidos_login
+    for i in range(security._MAX_CLAVES_LOGIN - 90):
+        d[f"diagnostico:{i}"] = [ahora - 100 + i * 0.001] * 6
+    for i in range(50):
+        d[f"ip-login:{i}"] = [ahora] * 6
+    for i in range(20):
+        d[f"recuperacion-cuenta:{i}"] = [ahora] * 6
+    for i in range(20):
+        d[f"token-escritura:{i}"] = [ahora] * 6
+    with security._candado_login:
+        security._expulsar_de_la_categoria_mas_llena()
+    quedan = lambda prefijo: sum(1 for k in d if k.startswith(prefijo))
+    assert quedan("diagnostico:") <= security._MAX_CLAVES_LOGIN - 90 - security._MAX_CLAVES_LOGIN // 20, "se expulsa al menos el 5 % del total"
+    assert quedan("ip-login:") == 50 and quedan("recuperacion-cuenta:") == 20 and quedan("token-escritura:") == 20, "las demás categorías (y las protegidas) quedan"
+    assert "diagnostico:0" not in d and f"diagnostico:{security._MAX_CLAVES_LOGIN - 91}" in d, "se van primero las más viejas"
+    _vaciar_contadores()
+
+
+def test_registrar_compra_no_escribe_si_la_posicion_cambio_o_la_moneda_no_coincide():
+    _vaciar_contadores()
+    _crear_usuario("seg_compra")
+    h = _cab("seg_compra")
+    cliente = TestClient(app)
+    cliente.post("/api/inversiones", json={"ticker": "ZZQ", "cantidad": 10, "precio_promedio": 100, "precio_actual": 100, "moneda": "USD"}, headers=h)
+    base = {"ticker": "ZZQ", "cantidad": 1, "precio": 100, "modo": "compra", "moneda": "USD"}
+    posicion = lambda: next(p for p in cliente.get("/api/inversiones", headers=h).json()["posiciones"] if p["ticker"] == "ZZQ")
+    assert cliente.post("/api/inversiones/registrar-compra", json={**base, "moneda": "MXN", "cantidad_esperada": 10}, headers=h).status_code == 400, "moneda distinta a la de la posición"
+    assert cliente.post("/api/inversiones/registrar-compra", json=base, headers=h).status_code == 409, "sin «cantidad_esperada» sobre una posición existente"
+    assert cliente.post("/api/inversiones/registrar-compra", json={**base, "ticker": "NOEXISTE", "cantidad_esperada": 5}, headers=h).status_code == 409, "una posición nueva no trae «cantidad esperada»"
+    assert posicion()["cantidad"] == 10, "ninguna de las tres escribió"
+    assert cliente.post("/api/inversiones/registrar-compra", json={**base, "cantidad_esperada": 10}, headers=h).status_code == 200 and posicion()["cantidad"] == 11
+    _vaciar_contadores()
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ejecutor import ejecutar, verificar_cobertura
@@ -604,6 +806,17 @@ if __name__ == "__main__":
         (test_la_clave_jwt_de_ejemplo_del_repositorio_no_arranca_un_servidor_normal, test_la_clave_jwt_de_ejemplo_del_repositorio_no_arranca_un_servidor_normal),
         (test_cerrar_sesion_revoca_ese_token_y_no_las_otras_sesiones, test_cerrar_sesion_revoca_ese_token_y_no_las_otras_sesiones),
         (test_recuperar_la_clave_por_correo_levanta_el_bloqueo_que_otros_le_pusieron_a_la_cuenta, test_recuperar_la_clave_por_correo_levanta_el_bloqueo_que_otros_le_pusieron_a_la_cuenta),
+        (test_un_usuario_normal_recibe_403_en_cada_ruta_de_administracion, test_un_usuario_normal_recibe_403_en_cada_ruta_de_administracion),
+        (test_el_perfil_ignora_el_rol_y_nadie_se_asciende_a_administrador, test_el_perfil_ignora_el_rol_y_nadie_se_asciende_a_administrador),
+        (test_un_codigo_de_recuperacion_sirve_una_sola_vez_y_uno_vencido_no_sirve, test_un_codigo_de_recuperacion_sirve_una_sola_vez_y_uno_vencido_no_sirve),
+        (test_cerrar_otra_sesion_no_revive_las_que_ya_se_cerraron, test_cerrar_otra_sesion_no_revive_las_que_ya_se_cerraron),
+        (test_la_sesion_vence_a_las_8_horas_y_un_token_vencido_no_entra, test_la_sesion_vence_a_las_8_horas_y_un_token_vencido_no_entra),
+        (test_la_app_manda_cabeceras_de_seguridad_y_no_deja_guardar_la_api_en_cache, test_la_app_manda_cabeceras_de_seguridad_y_no_deja_guardar_la_api_en_cache),
+        (test_el_tope_de_cuerpo_tambien_vale_para_patch_sin_sesion, test_el_tope_de_cuerpo_tambien_vale_para_patch_sin_sesion),
+        (test_dos_cuentas_no_comparten_correo_ni_al_crear_ni_al_editar, test_dos_cuentas_no_comparten_correo_ni_al_crear_ni_al_editar),
+        (test_la_api_interna_del_bot_no_existe_con_cabeceras_de_proxy_ni_con_un_secreto_corto, test_la_api_interna_del_bot_no_existe_con_cabeceras_de_proxy_ni_con_un_secreto_corto),
+        (test_al_llenarse_el_contador_se_expulsa_de_la_categoria_mas_llena_sin_tocar_las_protegidas, test_al_llenarse_el_contador_se_expulsa_de_la_categoria_mas_llena_sin_tocar_las_protegidas),
+        (test_registrar_compra_no_escribe_si_la_posicion_cambio_o_la_moneda_no_coincide, test_registrar_compra_no_escribe_si_la_posicion_cambio_o_la_moneda_no_coincide),
         (test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas, test_un_contador_lleno_de_una_ruta_barata_no_deja_fuera_a_los_demas),
         (test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo, test_un_delete_sin_sesion_con_un_cuerpo_grande_se_rechaza_sin_leerlo),
     ]
